@@ -12,7 +12,7 @@ Private Site users can save review notes and explicitly accept a draft after ack
 
 ## AI Research Assistant and API controls
 
-The existing provider-backed assistant proposes sourced section replacements. Check suggested changes and source links, select sections, open the editor, then explicitly **Save changes**. The assistant never automatically overwrites a profile.
+Open **Update Intelligence** from an actor profile to review weekly monitoring artifacts at zero API cost. On the authenticated Site, explicitly approve a paid research run to produce a sourced draft. Check its citations, select sections, review them, and confirm **Apply selected changes**. The assistant never automatically overwrites a profile. See the [Update Intelligence workflow](INTELLIGENCE_UPDATE_WORKFLOW.md).
 
 No paid API requests or key changes were made during implementation. Keep the existing server-only `OPENAI_API_KEY` configuration. Never put secrets in browser JavaScript, GitHub variables, or repository files.
 

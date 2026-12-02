@@ -29,7 +29,7 @@ function database() {
 }
 const request = (method, path = '', body, user = 'owner', origin = 'https://encyclopedia.test') => new Request(`https://encyclopedia.test/api/research${path}`, {
   method, headers: { ...(user ? { 'oai-authenticated-user-id': user } : {}), ...(body ? { 'Content-Type': 'application/json', origin } : {}) },
-  ...(body ? { body: JSON.stringify(body) } : {}),
+  ...(body ? { body: JSON.stringify({ paidResearchApproved: true, ...body }) } : {}),
 });
 test('research request excludes saved notes, requires search, and uses structured output', () => {
   const r = makeResearchRequest({ primaryName: 'Salt Typhoon', objectives: 'PRIVATE NOTE' }, 'Attribution');
@@ -59,7 +59,7 @@ test('enforces identity and same-origin writes before calling provider', async (
   const never = () => { throw new Error('Provider must not be called'); };
   assert.equal((await handleResearch(request('POST', '', {}, null), env, snapshot, never)).status, 401);
   assert.equal((await handleResearch(request('POST', '', {}, 'owner', 'https://other.test'), env, snapshot, never)).status, 403);
-  assert.equal((await handleResearch(request('GET', '?actor=salt-typhoon'), { DB: env.DB }, snapshot, never)).status, 503);
+  assert.equal((await handleResearch(request('GET', '?actor=salt-typhoon'), { DB: env.DB }, snapshot, never)).status, 200);
 });
 test('normalizes written dates and rejects impossible dates', () => {
   const result = completion();
@@ -85,7 +85,7 @@ test('background jobs are idempotent, private, resumable, and do not save profil
   assert.equal(starts, 1);
   const other = await (await handleResearch(request('GET', `?job=${jobId}`, null, 'other'), env, snapshot, provider)).json();
   assert.equal(other.job, null);
-  const ready = await (await handleResearch(request('GET', `?job=${jobId}`), env, snapshot, provider)).json();
+  const ready = await (await handleResearch(request('GET', `?job=${jobId}&poll=1`), env, snapshot, provider)).json();
   assert.equal(ready.job.status, 'completed');
   assert.equal(ready.job.draft.sources.length, 1);
   assert.equal((await env.DB.prepare('SELECT * FROM profiles').bind().all()).results.length, 0);
@@ -119,4 +119,33 @@ test('budget status is authenticated and invalid quota settings fail closed',asy
  const env={DB:database(),OPENAI_API_KEY:'test-secret',RESEARCH_MONTHLY_RUNS:'0'};
  const status=await handleResearch(request('GET','?budget=1'),env,snapshot);assert.equal(status.status,200);assert.equal((await status.json()).budget.monthlyLimit,0);
  const r=await handleResearch(request('POST','',{actorId:'salt-typhoon',focus:'',requestId:jobId}),env,snapshot,()=>{throw new Error('disabled');});assert.equal(r.status,429);
+});
+
+test('opening the workflow and checking budget never contact the provider', async () => {
+  const env = { DB: database(), OPENAI_API_KEY: 'test-secret' };
+  let calls = 0;
+  const provider = () => { calls++; throw new Error('Unexpected provider request'); };
+  await env.DB.prepare("INSERT INTO research_jobs (id, user_id, actor_id, base_revision, response_id, status, created_at) VALUES (?, ?, ?, 0, ?, 'queued', ?)").bind(jobId, 'owner', 'salt-typhoon', 'resp_test', Date.now()).run();
+  const cached = await (await handleResearch(request('GET', '?actor=salt-typhoon'), env, snapshot, provider)).json();
+  assert.equal(cached.job.status, 'queued');
+  const budget = await (await handleResearch(request('GET', '?budget=1'), { DB: env.DB }, snapshot, provider)).json();
+  assert.equal(budget.configured, false);
+  const rejected = await handleResearch(request('POST', '', { actorId: 'salt-typhoon', focus: '', requestId: jobId, paidResearchApproved: false }), env, snapshot, provider);
+  assert.equal(rejected.status, 400);
+  assert.equal(calls, 0);
+});
+
+test('taxonomy findings are reviewable but cannot justify a proposed section', () => {
+  const result = completion();
+  const part = result.output[1].content[0];
+  const draft = JSON.parse(part.text);
+  draft.sources[0].date = '2025-09-03';
+  draft.findings = [{ category: 'taxonomy', claim: 'Technique label changed [R1].', confidence: 'high', gap: '' }];
+  part.text = JSON.stringify(draft);
+  assert.throws(() => parseResearch(result, jobId), /Taxonomy and unresolved/);
+  draft.sections.identification = null;
+  part.text = JSON.stringify(draft);
+  const parsed = parseResearch(result, jobId);
+  assert.equal(parsed.findings[0].category, 'taxonomy');
+  assert.match(parsed.sources[0].accessedAt, /^\d{4}-\d{2}-\d{2}$/);
 });

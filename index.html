@@ -221,6 +221,7 @@ import { campaignTimeline } from "./lib/campaign-timeline.mjs";
 import { compareActors } from "./lib/actor-comparison.mjs";
 import { analyzeIntelligenceGaps } from "./lib/intelligence-gaps.mjs";
 import { createCampaignAssessmentDraft } from "./lib/campaign-assessment.mjs";
+import { intelligenceSources, MONITOR_ACTIONS, monitorReview, intelligenceChanges, stageIntelligence } from "./lib/intelligence-update.mjs";
 (() => {
 "use strict";
 const COUNTRIES = {CN:"China", RU:"Russia", IR:"Iran", KP:"North Korea", FIN:"Financially motivated", DEV:"Groups in development", PSOA:"Private-sector offensive actors", OTH:"Other nations & networks"};
@@ -235,7 +236,7 @@ const S = {actors:new Map(), loaded:false, dbErr:null, country:"ALL", status:"AL
 const TACTICS = ["reconnaissance","resource-development","initial-access","execution","persistence","privilege-escalation","defense-evasion","credential-access","discovery","lateral-movement","collection","command-and-control","exfiltration","impact"];
 const tacLabel = t => t.split("-").map(w=>w==="and"?"and":w[0].toUpperCase()+w.slice(1)).join(" ");
 const tacRank = x => { const r=arr(x.tactics).map(t=>TACTICS.indexOf(t)).filter(i=>i>=0); return r.length?Math.min(...r):99; };
-let db = null, user = null, siteMode = false, research = null, researchDraft = false;
+let db = null, user = null, siteMode = false, research = null;
 const $ = s => document.querySelector(s);
 const app = $("#app");
 
@@ -417,7 +418,7 @@ function renderProfile(a){
     h("button",{class:"btn",type:"button",onclick:()=>go("list")},"← All actors"),
     h("button",{class:"btn",type:"button",onclick:()=>toggleCmp(a.id)}, S.cmp.includes(a.id)?"Remove from compare":"Add to compare"),
     S.admin ? h("button",{class:"btn primary",type:"button",onclick:()=>openEdit(a.id)},"Edit profile") : null,
-    siteMode && S.admin ? h("button",{class:"btn",type:"button",onclick:()=>openResearch(a.id)},"Research actor") : null);
+    h("button",{class:"btn",type:"button",onclick:()=>openResearch(a.id)},"Update Intelligence"));
   const head=h("div",{class:"p-head"},
     h("div",{class:"eyebrow"}, `${COUNTRIES[a.country]||a.country} · ${a.msName ? "Microsoft designation" : "Source designation (no single Microsoft name)"}${a.mitreGroupId?" · ATT&CK "+a.mitreGroupId:""}`),
     h("h2",{},a.primaryName),
@@ -583,7 +584,7 @@ const pipes = (v, keys) => lines(v).map(l=>{ const p=l.split("|").map(x=>x.trim(
 const unpipes = (list, keys) => arr(list).map(o=>keys.map(k=>Array.isArray(o[k])?o[k].join(", "):(o[k]||"")).join(" | ")).join("\n");
 const slug = t => t.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,80);
 
-function openEdit(id){ if(!S.admin) return; researchDraft=false; S.editing = id ? structuredClone(S.actors.get(id)) : null; S.view="edit"; S.id=id||null; render(); window.scrollTo(0,0); }
+function openEdit(id){ if(!S.admin) return; S.editing = id ? structuredClone(S.actors.get(id)) : null; S.view="edit"; S.id=id||null; render(); window.scrollTo(0,0); }
 
 function renderEdit(){
   if (!S.admin){ app.append(h("div",{class:"empty"},"Research administration is limited to editors of this encyclopedia.")); return; }
@@ -594,7 +595,7 @@ function renderEdit(){
   const msg=h("div",{class:"msg",role:"status"});
   const form=h("form",{class:"form",onsubmit:e=>{e.preventDefault();save(msg);}},
     h("div",{}, h("div",{class:"eyebrow"},"Research administration"), h("h2",{style:"font:700 32px var(--display);margin:4px 0 0"}, isNew?"New actor profile":`Edit ${a.primaryName}`),
-      h("p",{class:"note"},researchDraft ? "Research draft — review the proposed changes and citations below, then Save changes to commit them. Nothing has been saved yet." : "Leave anything you cannot source blank. Empty sections display as Research Required. Pipe-delimited fields take one entry per line.")),
+      h("p",{class:"note"},"Leave anything you cannot source blank. Empty sections display as Research Required. Pipe-delimited fields take one entry per line.")),
     fs("1 · Identification",
       h("div",{class:"grid2"}, F("f-name","Primary name (Microsoft)",a.primaryName,{hint:"Use the Microsoft weather-family name when one exists."}), F("f-country","Country",a.country||"CN",{select:Object.entries(COUNTRIES)})),
       h("div",{class:"grid2"}, F("f-ms","Microsoft name",a.msName), F("f-gid","MITRE group ID",a.mitreGroupId,{hint:"e.g. G1017"})),
@@ -627,7 +628,10 @@ async function save(msg){
   if (!prev && S.actors.has(id)){ msg.className="msg err"; msg.textContent=`A profile with the id "${id}" already exists. Open and edit it instead.`; return; }
   let camp=pipes(val("f-camp"),["date","name","summary","sources"]).map(c=>({...c, sources:c.sources?c.sources.split(",").map(x=>x.trim()).filter(Boolean):[]}));
   try{camp=mergeCampaignEdits(arr(prev?.campaigns),camp);}catch(e){msg.className="msg err";msg.textContent=e.message;return;}
-  const srcs=pipes(val("f-src"),["ref","date","publisher","title","url"]).filter(x=>x.url||x.title||x.ref);
+  const srcs=pipes(val("f-src"),["ref","date","publisher","title","url"]).filter(x=>x.url||x.title||x.ref).map(source=>{
+    const prior=arr(prev?.sources).find(row=>row.ref===source.ref&&row.url===source.url);
+    return {...prior,...source};
+  });
   const refs=new Set();
   for (const src of srcs){
     if (!safeUrl(src.url)){ msg.className="msg err"; msg.textContent=`Source ${src.ref||src.title||"(unnamed)"} requires an http(s) URL.`; return; }
@@ -686,37 +690,47 @@ async function researchRequest(path, body){
   let result;
   try{result=await response.json();}catch(_){throw new Error("Research could not be reached. Please try again.");}
   if(!response.ok) throw new Error(result.error||"Research failed. Please try again.");
-  return result.job;
+  return result;
 }
 async function openResearch(id){
   clearTimeout(openResearch.timer);
-  research={actorId:id,focus:"",job:null,error:"",loading:true,selected:new Set()};
+  research={actorId:id,focus:"",job:null,error:"",loading:true,selected:new Set(),budget:null,configured:false,monitor:null,monitorError:"",pending:null};
   const current=research;
   S.view="research"; S.id=id; render(); window.scrollTo(0,0);
-  try{current.job=await researchRequest("?actor="+encodeURIComponent(id));}
+  if (!siteMode || !S.admin) { current.loading = false; render(); return; }
+  try {
+    Object.assign(current, await researchRequest("?budget=1"));
+    current.job = (await researchRequest("?actor=" + encodeURIComponent(id))).job;
+  }
   catch(e){current.error=e.message;}
   current.loading=false;
   if(research===current && S.view==="research") render();
-  if(researchActive(current.job)) pollResearch(current);
 }
 async function pollResearch(current){
-  if(research!==current || !researchActive(current.job)) return;
+  if(research!==current || S.view!=="research" || !researchActive(current.job)) return;
   openResearch.timer=setTimeout(async()=>{
-    try{current.job=await researchRequest("?job="+encodeURIComponent(current.job.id));current.error="";}
-    catch(e){current.error=e.message;}
+    if(research!==current || S.view!=="research") return;
+    try{current.job=(await researchRequest("?poll=1&job="+encodeURIComponent(current.job.id))).job;current.error="";}
+    catch(e){current.error=e.message;current.polling=false;}
     if(research===current && S.view==="research") render();
-    if(researchActive(current.job)) pollResearch(current);
+    if(current.polling && researchActive(current.job)) pollResearch(current);
   },5000);
 }
 async function startResearch(){
   const current=research;
-  if(current.loading || researchActive(current.job)) return;
+  if(current.loading || researchActive(current.job) || !current.configured || researchRemaining(current.budget) < 1) return;
+  if(!window.confirm("Approve one paid research run for this actor? Failed starts count toward the budget.")) return;
+  current.pending=null;
   current.loading=true;current.error="";current.selected=new Set();render();
-  try{current.job=await researchRequest("",{actorId:current.actorId,focus:current.focus,requestId:crypto.randomUUID()});}
+  try{
+    current.job=(await researchRequest("",{actorId:current.actorId,focus:current.focus,requestId:crypto.randomUUID(),paidResearchApproved:true})).job;
+  }
   catch(e){current.error=e.message;}
+  try { Object.assign(current, await researchRequest("?budget=1")); }
+  catch { current.configured = false; }
   current.loading=false;
   if(research===current && S.view==="research") render();
-  if(researchActive(current.job)) pollResearch(current);
+  if(researchActive(current.job)) { current.polling=true; pollResearch(current); }
 }
 function researchCited(text, sources){
   return String(text).split(/(\[R[^\]\s]*\]|\[S\d+\])/g).map(part=>{
@@ -731,48 +745,109 @@ function researchValue(value,sources){
   if(Array.isArray(value)) return h("ul",{class:"tight"},value.map(item=>h("li",{},researchValue(item,sources))));
   return h("div",{},Object.entries(value).filter(([,v])=>v!=="" && (!Array.isArray(v)||v.length)).map(([key,val])=>h("div",{},h("strong",{},labels[key]||key.replace(/([A-Z])/g," $1").replace(/^./,c=>c.toUpperCase())),researchValue(val,sources))));
 }
+function researchRemaining(budget){
+  if(!budget) return 0;
+  return Math.max(0, Math.min(budget.userDailyLimit-budget.userDailyUsed,
+    budget.globalDailyLimit-budget.globalDailyUsed, budget.monthlyLimit-budget.monthlyUsed));
+}
+
+function renderMonitorReview(current, actor){
+  const report=current.monitor;
+  const link=(url,title)=>h("a",{href:url,target:"_blank",rel:"noopener noreferrer"},title);
+  const group=(title,items,empty)=>h("section",{},h("h4",{},title),items.length
+    ? h("ul",{class:"tight"},items.map(item=>h("li",{},link(item.url,item.title),
+      h("p",{class:"note"},[item.publisher, "Feed publication date (unverified) " + (item.publicationDate || "unknown"),
+        "Retrieved " + (item.retrievedAt || "unknown")].join(" · "))))) : h("p",{class:"note"},empty));
+  return h("section",{class:"fs"},
+    h("h3",{},"Public-source review"),
+    h("p",{},"Download the weekly artifact, extract review-candidates.json, and open it here. The file stays in this browser tab."),
+    link(MONITOR_ACTIONS,"Weekly monitoring artifacts"),
+    h("label",{}, "Open review-candidates.json ", h("input",{type:"file",accept:".json,application/json",onchange:async e=>{
+      const file=e.target.files[0];
+      if(!file) return;
+      current.monitor=null; current.monitorError="";
+      try {
+        if(file.size>5_000_000) throw new Error("Choose a monitoring JSON file under 5 MB.");
+        current.monitor=monitorReview(JSON.parse(await file.text()),actor.id);
+      } catch(error){ current.monitorError=error.message; }
+      if(research===current && S.view==="research") render();
+    }})),
+    current.monitorError?h("p",{role:"alert"},current.monitorError):null,
+    report?h("div",{},
+      h("p",{}, "Scan " + (report.generatedAt || "date unknown") + " · " + report.successfulFeeds + "/" + report.feedCount + " feeds checked" + (report.partial?" · Partial coverage":"")),
+      report.feedErrors.length?h("p",{class:"note"},"Unavailable feeds · "+report.feedErrors.map(row=>row.feed).join(", ")):null,
+      group("Actor reporting leads",report.reporting,report.monitored?"No matching leads in this artifact.":"This actor was outside the scan’s shared watchlist."),
+      group("ATT&CK taxonomy notices",report.taxonomy,"No release notices in this artifact."),
+      h("p",{class:"note"},"Confirm original reporting, alias scope, and the date of the activity. A new disclosure can describe older activity.")):null,
+    h("ul",{class:"tight"},intelligenceSources.map(([name,url])=>h("li",{},link(url,name)))));
+}
+
 function renderResearch(){
   const current=research,a=S.actors.get(current.actorId);
   if(!a){app.append(h("p",{},"Actor profile not found."));return;}
-  const job=current.job,draft=job?.draft,busy=current.loading||researchActive(job);
+  const job=current.job,draft=job?.draft,busy=current.loading||current.saving||researchActive(job),budget=current.budget;
   app.append(h("div",{class:"form"},
     h("button",{class:"btn",onclick:()=>openProfile(a.id)},"← Back to profile"),
-    h("h2",{},"AI Research Assistant · "+a.primaryName),
-    h("p",{class:"note"},"Paid API research. Hard limits: 4 starts per user/day, 12 globally/day, 40 globally/month; 4 searches and 4,000 output tokens per run. The owner may lower these limits. Failed attempts count. Drafts require human review and Save changes in the profile editor."),
-    h("button",{class:"btn",type:"button",onclick:async()=>{try{const r=await fetch('/api/research?budget=1',{cache:'no-store'});const data=await r.json();if(!r.ok)throw new Error(data.error);const b=data.budget;alert(`Your starts today: ${b.userDailyUsed}/${b.userDailyLimit} · Global today: ${b.globalDailyUsed}/${b.globalDailyLimit} · Global month: ${b.monthlyUsed}/${b.monthlyLimit}. Resets use UTC.`);}catch(e){alert(e.message);}}},"Check research budget"),
-    h("p",{class:"note"},"Search current open-source reporting and draft profile updates with citations. Only the actor’s name and your research focus are sent to OpenAI; saved profile notes stay on this Site. Uses paid OpenAI API research."),
-    h("form",{onsubmit:e=>{e.preventDefault();startResearch();}},
-      h("div",{class:"f"},h("label",{for:"research-focus"},"Research focus (optional)"),h("textarea",{id:"research-focus",rows:3,maxlength:1500,disabled:busy,oninput:e=>current.focus=e.target.value},current.focus),h("small",{},"For example: recent campaigns, attribution changes, targeting, or missing profile sections.")),
-      h("button",{class:"btn primary",type:"submit",disabled:busy},busy?"Researching…":job?"Start new research":"Start research")),
-    h("p",{role:"status","aria-live":"polite"},current.loading?"Loading research…":researchActive(job)?"Searching sources and preparing a draft. This can take a few minutes; you can reopen this actor’s research to check progress.":job?.status==="completed"?"Research draft ready. Your profile has not been changed.":""),
-    current.error||job?.error?h("div",{class:"rr-box",role:"alert"},current.error||job.error):null));
+    h("h2",{},"Update Intelligence · "+a.primaryName),
+    h("p",{class:"note"},"Profile updated "+(a.updatedAt?.slice(0,10)||"date unavailable")+" · Revision "+(a._revision??0)),
+    h("details",{},h("summary",{},"Current dated sources"),h("ul",{class:"tight"},arr(a.sources).map(source=>
+      h("li",{},galaxyLink(source.url, (source.title||source.url)+" · Published "+(source.date||"date unverified")))))),
+    renderMonitorReview(current,a),
+    siteMode&&S.admin?h("section",{class:"fs"},
+      h("h3",{},"AI Research Assistant"),
+      h("p",{},current.configured?"Paid research configured.":"Paid research unavailable."),
+      budget?h("p",{},researchRemaining(budget)+" starts available within current UTC limits. Used "+budget.userDailyUsed+"/"+budget.userDailyLimit+" for you today, "+budget.globalDailyUsed+"/"+budget.globalDailyLimit+" globally today, and "+budget.monthlyUsed+"/"+budget.monthlyLimit+" globally this month. Failed attempts count."):null,
+      h("p",{class:"note"},"OpenAI receives the Microsoft-primary actor name and your optional focus. Saved profile notes stay on this Site."),
+      h("form",{onsubmit:e=>{e.preventDefault();startResearch();}},
+        h("div",{class:"f"},h("label",{for:"research-focus"},"Research focus (optional)"),h("textarea",{id:"research-focus",rows:3,maxlength:1500,disabled:busy,oninput:e=>current.focus=e.target.value},current.focus)),
+        h("button",{class:"btn primary",type:"submit",disabled:busy||!current.configured||researchRemaining(budget)<1},"Start paid research")),
+      researchActive(job)&&!current.polling?h("button",{class:"btn",disabled:!current.configured,onclick:()=>{current.polling=true;pollResearch(current);render();}},"Resume status checks for approved run"):null,
+      h("p",{role:"status","aria-live":"polite"},current.loading?"Loading research…":researchActive(job)?"Research run in progress.":draft?"Research draft ready for review.":""),
+      current.error||job?.error?h("div",{class:"rr-box",role:"alert"},current.error||job.error):null):null));
   if(!draft)return;
   const sources=[...arr(a.sources),...draft.sources];
   const panel=h("div",{class:"form"},h("h3",{},"Review suggested changes"),h("p",{},...researchCited(draft.summary,sources)));
-  if(draft.cautions.length) panel.append(h("div",{class:"rr-box"},h("strong",{},"Research cautions"),h("ul",{},draft.cautions.map(t=>h("li",{},...researchCited(t,sources))))));
-  const suggestions=SECTIONS.filter(([key])=>draft.sections[key]!=null);
-  if(!suggestions.length)panel.append(h("p",{},"No supported profile changes were identified. Review the sources and cautions, or try a narrower research focus."));
-  for(const [key,label] of suggestions){
-    panel.append(h("fieldset",{class:"fs"},h("legend",{},label),h("label",{},h("input",{type:"checkbox",checked:current.selected.has(key),onchange:e=>{if(e.target.checked)current.selected.add(key);else current.selected.delete(key);}})," Use this suggestion"),
-      h("div",{class:"grid2"},h("div",{},h("h4",{},"Current"),researchValue(a[key],sources)),h("div",{},h("h4",{},"Suggested"),researchValue(draft.sections[key],sources)))));
+  for(const [category,label] of [["actor-reporting","Reported activity"],["taxonomy","ATT&CK taxonomy"],["uncertain","Unresolved findings"]]){
+    const findings=arr(draft.findings).filter(f=>f.category===category);
+    if(findings.length) panel.append(h("section",{class:"fs"},h("h4",{},label),h("ul",{class:"tight"},findings.map(f=>
+      h("li",{},...researchCited(f.claim,sources),h("p",{class:"note"},"Confidence "+f.confidence+" · Gap "+(f.gap||"unspecified")))))));
   }
-  panel.append(h("h3",{},"Research sources"),h("ol",{class:"tight"},draft.sources.map(source=>h("li",{},h("a",{href:source.url,target:"_blank",rel:"noopener noreferrer"},"["+source.ref+"] "+source.title),h("p",{class:"note"},source.publisher+" · "+(source.date||"Publication date unverified"))))),
-    h("p",{class:"note"},"Moving suggestions to the editor does not save them. Your existing sources are retained."),
-    h("button",{class:"btn primary",disabled:!suggestions.length,onclick:()=>applyResearchDraft()},"Review selected changes in editor"));
+  if(draft.cautions.length) panel.append(h("div",{class:"rr-box"},h("strong",{},"Research cautions"),h("ul",{},draft.cautions.map(t=>h("li",{},...researchCited(t,sources))))));
+  const available=intelligenceChanges(a,draft), stale=a._revision!==job.baseRevision;
+  const suggestions=SECTIONS.filter(([key])=>available.includes(key));
+  if(!draft.findings)panel.append(h("p",{class:"note"},"This earlier draft predates reporting and taxonomy labels. Review the evidence or generate a fresh draft before applying."));
+  if(stale)panel.append(h("p",{role:"alert"},"The profile revision changed. Start fresh research to apply changes."));
+  if(!suggestions.length)panel.append(h("p",{},"No changed sections to review."));
+  for(const [key,label] of suggestions){
+    panel.append(h("fieldset",{class:"fs"},h("legend",{},label),h("label",{},h("input",{type:"checkbox",disabled:stale||!!current.pending||!draft.findings,checked:current.selected.has(key),onchange:e=>{
+      if(e.target.checked)current.selected.add(key);else current.selected.delete(key);
+      document.getElementById("review-intelligence").disabled=!current.selected.size;
+    }})," Select this replacement"),
+      h("div",{class:"grid2"},h("div",{},h("h4",{},"Current"),researchValue(a[key],sources)),h("div",{},h("h4",{},"Proposed"),researchValue(draft.sections[key],sources)))));
+  }
+  panel.append(h("h3",{},"Research sources"),h("ol",{class:"tight"},draft.sources.map(source=>h("li",{},galaxyLink(source.url,"["+source.ref+"] "+source.title),
+    h("p",{class:"note"},source.publisher+" · Published "+(source.date||"date unverified")+" · Research access "+(source.accessedAt||"date unrecorded"))))));
+  if(current.pending){
+    panel.append(h("p",{},"Confirm replacement of the checked sections in your private profile. Existing citations remain available."),
+      h("button",{class:"btn primary",disabled:current.saving,onclick:()=>applyIntelligence(current)},"Apply selected changes"),
+      h("button",{class:"btn",disabled:current.saving,onclick:()=>{current.pending=null;render();}},"Back to section selection"));
+  }else{
+    panel.append(h("button",{id:"review-intelligence",class:"btn primary",disabled:stale||!current.selected.size||!draft.findings,onclick:()=>{
+      try{current.pending=stageIntelligence(a,job,current.selected);current.error="";}
+      catch(error){current.error=error.message;}
+      render();
+    }},"Review selected changes"));
+  }
   app.append(panel);
 }
-async function applyResearchDraft(){
-  const current=research;
-  if(!current.selected.size){current.error="Select at least one suggested section.";render();return;}
-  try{
-    const data=await siteRequest();
-    const actor=data.actors.find(a=>a.id===current.actorId);
-    if(!actor || actor._revision!==current.job.baseRevision)throw new Error("This profile changed after research started. Reload the profile and start fresh research before applying this draft.");
-    const edited=structuredClone(actor);
-    for(const key of current.selected)edited[key]=structuredClone(current.job.draft.sections[key]);
-    edited.sources=[...arr(actor.sources),...current.job.draft.sources];
-    S.actors.set(actor.id,actor);S.editing=edited;S.id=actor.id;S.view="edit";researchDraft=true;render();window.scrollTo(0,0);
-  }catch(e){current.error=e.message;render();}
+async function applyIntelligence(current){
+  if(!siteMode||!S.admin||!current.pending||current.saving) return;
+  current.saving=true; current.error=""; render();
+  try {
+    const {actor}=await siteRequest("PUT",{actor:current.pending,expectedRevision:current.job.baseRevision});
+    S.actors.set(actor.id,actor);
+    if(research===current&&S.view==="research"){openProfile(actor.id);toast("Selected intelligence changes saved");}
+  } catch(error){current.error=error.message;current.saving=false;if(research===current&&S.view==="research")render();}
 }
 
 let watchState={entries:[],defaults:[],actorId:'',notes:'',enabled:true,error:'',busy:false};
