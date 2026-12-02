@@ -6,7 +6,7 @@ const publicJob = row => ({ id: row.id, actorId: row.actor_id, baseRevision: row
 export async function handleResearch(request, env, snapshot, fetchApi = fetch) {
   const userId = request.headers.get('oai-authenticated-user-id');
   if (!userId) return json({ error: 'Sign in to ChatGPT to research actors.' }, 401);
-  if (!env.DB || !env.OPENAI_API_KEY) return json({ error: 'Research is not configured. The Site owner needs to configure the research API secret.' }, 503);
+  if (!env.DB) return json({ error: 'Research is not configured. The Site owner needs to configure the research API secret.' }, 503);
   const db = env.DB;
   const api = async (path, options = {}) => {
     const response = await fetchApi(`https://api.openai.com/v1/responses${path}`, {
@@ -25,7 +25,7 @@ export async function handleResearch(request, env, snapshot, fetchApi = fetch) {
   try {
     if (request.method === 'GET') {
       const url = new URL(request.url);
-      if(url.searchParams.get('budget')==='1')return json({budget:await researchBudget(db,userId,env)});
+      if (url.searchParams.get('budget') === '1') return json({ configured: Boolean(env.OPENAI_API_KEY), budget: await researchBudget(db, userId, env) });
       const id = url.searchParams.get('job');
       const actor = url.searchParams.get('actor');
       if (!id && !actor) return json({ error: 'Choose an actor to research.' }, 400);
@@ -33,7 +33,7 @@ export async function handleResearch(request, env, snapshot, fetchApi = fetch) {
         ? await db.prepare('SELECT * FROM research_jobs WHERE id = ? AND user_id = ?').bind(id, userId).first()
         : await db.prepare('SELECT * FROM research_jobs WHERE actor_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 1').bind(actor, userId).first();
       if (!row) return json({ job: null });
-      if (['queued', 'in_progress'].includes(row.status) && row.response_id) {
+      if (['queued', 'in_progress'].includes(row.status) && row.response_id && env.OPENAI_API_KEY && url.searchParams.get('poll') === '1') {
         let response;
         try { response = await api(`/${encodeURIComponent(row.response_id)}?include[]=web_search_call.action.sources`); }
         catch (error) { return json({ error: error.message }, 502); }
@@ -58,6 +58,8 @@ export async function handleResearch(request, env, snapshot, fetchApi = fetch) {
     try { body = JSON.parse(text); } catch { return json({ error: 'Invalid research request.' }, 400); }
     if (!body || typeof body.actorId !== 'string' || typeof body.focus !== 'string' || body.focus.length > 1500 || !/^[0-9a-f-]{36}$/.test(body.requestId || ''))
       return json({ error: 'Choose an actor and a focus of 1,500 characters or fewer.' }, 400);
+    if (body.paidResearchApproved !== true) return json({ error: 'Explicitly approve this paid research run before starting.' }, 400);
+    if (!env.OPENAI_API_KEY) return json({ error: 'Paid research is not configured.' }, 503);
     const previous = await db.prepare('SELECT * FROM research_jobs WHERE id = ? AND user_id = ?').bind(body.requestId, userId).first();
     if (previous) return json({ job: publicJob(previous) });
     const stored = await db.prepare('SELECT document, revision, deleted FROM profiles WHERE user_id = ? AND actor_id = ?').bind(userId, body.actorId).first();
