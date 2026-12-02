@@ -6,6 +6,7 @@ import { makeResearchRequest, parseResearch, sectionSchemas } from '../server/re
 import { handleResearch } from '../server/research.mjs';
 
 const snapshot = { actors: [{ id: 'salt-typhoon', primaryName: 'Salt Typhoon' }], scenarios: [] };
+const ownerEmail = 'owner@example.test';
 const jobId = 'a1234567-1234-4234-8234-123456789012';
 const sourceUrl = 'https://www.cisa.gov/news-events/cybersecurity-advisories/example';
 function completion(url = sourceUrl) {
@@ -28,7 +29,7 @@ function database() {
   }; } }; } };
 }
 const request = (method, path = '', body, user = 'owner', origin = 'https://encyclopedia.test') => new Request(`https://encyclopedia.test/api/research${path}`, {
-  method, headers: { ...(user ? { 'oai-authenticated-user-id': user } : {}), ...(body ? { 'Content-Type': 'application/json', origin } : {}) },
+  method, headers: { ...(user ? { 'oai-authenticated-user-id': user, 'oai-authenticated-user-email': user === 'owner' || user === 'second-owner-session' ? ownerEmail : 'visitor@example.test' } : {}), ...(body ? { 'Content-Type': 'application/json', origin } : {}) },
   ...(body ? { body: JSON.stringify({ paidResearchApproved: true, ...body }) } : {}),
 });
 test('research request excludes saved notes, requires search, and uses structured output', () => {
@@ -55,11 +56,11 @@ test('matches citation URLs to search evidence and namespaces references', () =>
   assert.throws(() => parseResearch(emptyTitle, jobId), /matched/);
 });
 test('enforces identity and same-origin writes before calling provider', async () => {
-  const env = { DB: database(), OPENAI_API_KEY: 'test-secret' };
+  const env = { DB: database(), RESEARCH_OWNER_EMAIL: ownerEmail, OPENAI_API_KEY: 'test-secret' };
   const never = () => { throw new Error('Provider must not be called'); };
   assert.equal((await handleResearch(request('POST', '', {}, null), env, snapshot, never)).status, 401);
   assert.equal((await handleResearch(request('POST', '', {}, 'owner', 'https://other.test'), env, snapshot, never)).status, 403);
-  assert.equal((await handleResearch(request('GET', '?actor=salt-typhoon'), { DB: env.DB }, snapshot, never)).status, 200);
+  assert.equal((await handleResearch(request('GET', '?actor=salt-typhoon'), { DB: env.DB, RESEARCH_OWNER_EMAIL: ownerEmail }, snapshot, never)).status, 200);
 });
 test('normalizes written dates and rejects impossible dates', () => {
   const result = completion();
@@ -72,7 +73,7 @@ test('normalizes written dates and rejects impossible dates', () => {
   assert.throws(() => parseResearch(result, jobId), /invalid publication date/);
 });
 test('background jobs are idempotent, private, resumable, and do not save profiles', async () => {
-  const env = { DB: database(), OPENAI_API_KEY: 'test-secret' };
+  const env = { DB: database(), RESEARCH_OWNER_EMAIL: ownerEmail, OPENAI_API_KEY: 'test-secret' };
   let starts = 0;
   const provider = async (url, options) => {
     assert.equal(options.headers.Authorization, 'Bearer test-secret');
@@ -83,7 +84,7 @@ test('background jobs are idempotent, private, resumable, and do not save profil
   assert.equal((await handleResearch(request('POST', '', body), env, snapshot, provider)).status, 202);
   await handleResearch(request('POST', '', body), env, snapshot, provider);
   assert.equal(starts, 1);
-  const other = await (await handleResearch(request('GET', `?job=${jobId}`, null, 'other'), env, snapshot, provider)).json();
+  const other = await (await handleResearch(request('GET', `?job=${jobId}`, null, 'second-owner-session'), env, snapshot, provider)).json();
   assert.equal(other.job, null);
   const ready = await (await handleResearch(request('GET', `?job=${jobId}&poll=1`), env, snapshot, provider)).json();
   assert.equal(ready.job.status, 'completed');
@@ -93,7 +94,7 @@ test('background jobs are idempotent, private, resumable, and do not save profil
   assert.equal(cached.job.id, jobId);
 });
 test('provider errors do not leak keys or payloads', async () => {
-  const env = { DB: database(), OPENAI_API_KEY: 'test-secret' };
+  const env = { DB: database(), RESEARCH_OWNER_EMAIL: ownerEmail, OPENAI_API_KEY: 'test-secret' };
   const result = await handleResearch(request('POST', '', { actorId: 'salt-typhoon', focus: '', requestId: jobId }), env, snapshot,
     async () => Response.json({ error: { message: 'test-secret internal details' } }, { status: 429 }));
   const text = await result.text();
@@ -107,7 +108,7 @@ test('research requests have conservative hard ceilings for paid output and sear
  assert.ok(r.max_output_tokens<=4000);assert.ok(r.max_tool_calls<=4);
 });
 test('global monthly research reservation blocks paid starts, including failed attempts',async()=>{
- const env={DB:database(),OPENAI_API_KEY:'test-secret',RESEARCH_MONTHLY_RUNS:'1'};
+ const env={DB:database(),RESEARCH_OWNER_EMAIL:ownerEmail,OPENAI_API_KEY:'test-secret',RESEARCH_MONTHLY_RUNS:'1'};
  const provider=async()=>Response.json({error:{message:'private'}},{status:429});
  const first=await handleResearch(request('POST','',{actorId:'salt-typhoon',focus:'',requestId:jobId}),env,snapshot,provider);assert.equal(first.status,502);
  // Failure retains its reservation. Advance its cooldown timestamp while staying in the month.
@@ -116,19 +117,19 @@ test('global monthly research reservation blocks paid starts, including failed a
  assert.equal(second.status,429);assert.match((await second.json()).error,/budget/i);
 });
 test('budget status is authenticated and invalid quota settings fail closed',async()=>{
- const env={DB:database(),OPENAI_API_KEY:'test-secret',RESEARCH_MONTHLY_RUNS:'0'};
+ const env={DB:database(),RESEARCH_OWNER_EMAIL:ownerEmail,OPENAI_API_KEY:'test-secret',RESEARCH_MONTHLY_RUNS:'0'};
  const status=await handleResearch(request('GET','?budget=1'),env,snapshot);assert.equal(status.status,200);assert.equal((await status.json()).budget.monthlyLimit,0);
  const r=await handleResearch(request('POST','',{actorId:'salt-typhoon',focus:'',requestId:jobId}),env,snapshot,()=>{throw new Error('disabled');});assert.equal(r.status,429);
 });
 
 test('opening the workflow and checking budget never contact the provider', async () => {
-  const env = { DB: database(), OPENAI_API_KEY: 'test-secret' };
+  const env = { DB: database(), RESEARCH_OWNER_EMAIL: ownerEmail, OPENAI_API_KEY: 'test-secret' };
   let calls = 0;
   const provider = () => { calls++; throw new Error('Unexpected provider request'); };
   await env.DB.prepare("INSERT INTO research_jobs (id, user_id, actor_id, base_revision, response_id, status, created_at) VALUES (?, ?, ?, 0, ?, 'queued', ?)").bind(jobId, 'owner', 'salt-typhoon', 'resp_test', Date.now()).run();
   const cached = await (await handleResearch(request('GET', '?actor=salt-typhoon'), env, snapshot, provider)).json();
   assert.equal(cached.job.status, 'queued');
-  const budget = await (await handleResearch(request('GET', '?budget=1'), { DB: env.DB }, snapshot, provider)).json();
+  const budget = await (await handleResearch(request('GET', '?budget=1'), { DB: env.DB, RESEARCH_OWNER_EMAIL: ownerEmail }, snapshot, provider)).json();
   assert.equal(budget.configured, false);
   const rejected = await handleResearch(request('POST', '', { actorId: 'salt-typhoon', focus: '', requestId: jobId, paidResearchApproved: false }), env, snapshot, provider);
   assert.equal(rejected.status, 400);
@@ -148,4 +149,21 @@ test('taxonomy findings are reviewable but cannot justify a proposed section', (
   const parsed = parseResearch(result, jobId);
   assert.equal(parsed.findings[0].category, 'taxonomy');
   assert.match(parsed.sources[0].accessedAt, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('shared visitors and an unconfigured owner never reach paid research', async () => {
+  const env = { DB: database(), RESEARCH_OWNER_EMAIL: ownerEmail, OPENAI_API_KEY: 'test-secret' };
+  const body = { actorId: 'salt-typhoon', focus: '', requestId: jobId };
+  let calls = 0;
+  const provider = () => { calls++; throw new Error('Provider must not be called'); };
+  for (const req of [
+    request('POST', '', body, 'visitor'),
+    request('GET', '?budget=1', null, 'visitor'),
+    request('GET', '?poll=1&job=' + jobId, null, 'visitor'),
+  ]) {
+    assert.equal((await handleResearch(req, env, snapshot, provider)).status, 403);
+  }
+  assert.equal((await handleResearch(request('POST', '', body), { ...env, RESEARCH_OWNER_EMAIL: undefined }, snapshot, provider)).status, 403);
+  assert.equal(calls, 0);
+  assert.equal((await env.DB.prepare('SELECT * FROM research_jobs').bind().all()).results.length, 0);
 });

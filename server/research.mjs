@@ -6,6 +6,12 @@ const publicJob = row => ({ id: row.id, actorId: row.actor_id, baseRevision: row
 export async function handleResearch(request, env, snapshot, fetchApi = fetch) {
   const userId = request.headers.get('oai-authenticated-user-id');
   if (!userId) return json({ error: 'Sign in to ChatGPT to research actors.' }, 401);
+  // Sites dispatch supplies the authenticated email. Missing owner configuration fails closed.
+  const ownerEmail = env.RESEARCH_OWNER_EMAIL?.trim().toLowerCase();
+  const signedInEmail = request.headers.get('oai-authenticated-user-email')?.trim().toLowerCase();
+  if (!ownerEmail || signedInEmail !== ownerEmail) {
+    return json({ error: 'Paid research is available only to the Site owner.' }, 403);
+  }
   if (!env.DB) return json({ error: 'Research is not configured. The Site owner needs to configure the research API secret.' }, 503);
   const db = env.DB;
   const api = async (path, options = {}) => {

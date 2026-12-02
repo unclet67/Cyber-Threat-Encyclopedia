@@ -794,7 +794,7 @@ function renderResearch(){
     renderMonitorReview(current,a),
     siteMode&&S.admin?h("section",{class:"fs"},
       h("h3",{},"AI Research Assistant"),
-      h("p",{},current.configured?"Paid research configured.":"Paid research unavailable."),
+      h("p",{},current.configured?"Paid research configured.":"Paid research unavailable for this account."),
       budget?h("p",{},researchRemaining(budget)+" starts available within current UTC limits. Used "+budget.userDailyUsed+"/"+budget.userDailyLimit+" for you today, "+budget.globalDailyUsed+"/"+budget.globalDailyLimit+" globally today, and "+budget.monthlyUsed+"/"+budget.monthlyLimit+" globally this month. Failed attempts count."):null,
       h("p",{class:"note"},"OpenAI receives the Microsoft-primary actor name and your optional focus. Saved profile notes stay on this Site."),
       h("form",{onsubmit:e=>{e.preventDefault();startResearch();}},

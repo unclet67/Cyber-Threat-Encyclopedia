@@ -14,7 +14,7 @@ Private Site users can save review notes and explicitly accept a draft after ack
 
 Open **Update Intelligence** from an actor profile to review weekly monitoring artifacts at zero API cost. On the authenticated Site, explicitly approve a paid research run to produce a sourced draft. Check its citations, select sections, review them, and confirm **Apply selected changes**. The assistant never automatically overwrites a profile. See the [Update Intelligence workflow](INTELLIGENCE_UPDATE_WORKFLOW.md).
 
-No paid API requests or key changes were made during implementation. Keep the existing server-only `OPENAI_API_KEY` configuration. Never put secrets in browser JavaScript, GitHub variables, or repository files.
+Paid research is restricted to the Site owner. Set the server-only Sites variable `RESEARCH_OWNER_EMAIL` to the owner’s ChatGPT sign-in email. The server checks the authenticated Sites identity before any research API access. An unset owner email disables paid research. Keep the existing server-only `OPENAI_API_KEY` configuration. Never put secrets in browser JavaScript, GitHub variables, or repository files.
 
 Server limits are enforced atomically before starting a provider request; failed/timeout attempts retain their reservation:
 
