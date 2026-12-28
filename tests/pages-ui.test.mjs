@@ -55,10 +55,150 @@ test('.meter grid matches the 11 profile sections', () => {
   assert.match(appHtml, /\.meter\{display:grid;grid-template-columns:repeat\(11,1fr\);gap:2px;width:100px\}/);
 });
 
+import vm from 'node:vm';
+
 test('renderList restricts spotlight feature cards to explicitly featured actors', () => {
   const fnMatch = appHtml.match(/function\s+renderList\(\)\{([\s\S]*?)\n\}/);
   assert.ok(fnMatch, 'renderList must exist in app/index.html');
   assert.match(fnMatch[1], /a\.featured\s*===\s*true/);
   assert.doesNotMatch(fnMatch[1], /provenance\?\.origin==="import\+research"/);
   assert.match(fnMatch[1], /\.slice\(0,\s*6\)/);
+});
+
+function createSwHarness({ initialCaches = {}, failAsset = null, failMode = 'network' } = {}) {
+  const loc = new URL('https://fixture.invalid/');
+  const key = x => new URL(typeof x === 'string' ? x : x.url, loc).href;
+  const stores = new Map(
+    Object.entries(initialCaches).map(([name, entries]) => [
+      name,
+      new Map(Object.entries(entries).map(([u, body]) => [key(u), new Response(body, { status: 200 })])),
+    ])
+  );
+  const handlers = {};
+  let skipped = false;
+  let claimed = false;
+  const deleted = [];
+  const caches = {
+    open: async id => {
+      if (!stores.has(id)) stores.set(id, new Map());
+      const m = stores.get(id);
+      return {
+        add: async req => {
+          const href = key(req);
+          if (failAsset && href.endsWith(failAsset)) {
+            if (failMode === 'http') throw new TypeError('Failed to execute add on Cache: Request failed (HTTP 500)');
+            throw new TypeError('Failed to fetch');
+          }
+          m.set(href, new Response(`cached:${href}`, { status: 200 }));
+        },
+        put: async (req, res) => { m.set(key(req), res); },
+        match: async (req, opts) => {
+          const target = new URL(key(req));
+          for (const [k, v] of m.entries()) {
+            const candidate = new URL(k);
+            if (opts?.ignoreSearch) {
+              candidate.search = '';
+              const t = new URL(target.href);
+              t.search = '';
+              if (candidate.href === t.href) return v;
+            } else if (candidate.href === target.href) {
+              return v;
+            }
+          }
+          return undefined;
+        },
+      };
+    },
+    keys: async () => [...stores.keys()],
+    delete: async id => { deleted.push(id); return stores.delete(id); },
+    match: async req => {
+      for (const m of stores.values()) {
+        const hit = m.get(key(req));
+        if (hit) return hit;
+      }
+      return undefined;
+    },
+  };
+  const self = {
+    addEventListener: (name, fn) => { handlers[name] = fn; },
+    skipWaiting: async () => { skipped = true; },
+    clients: { claim: async () => { claimed = true; } },
+  };
+  class Req {
+    constructor(u, opts = {}) {
+      this.url = key(u);
+      this.method = opts.method || 'GET';
+      this.mode = opts.mode || 'cors';
+      this.cache = opts.cache || 'default';
+    }
+  }
+  vm.runInNewContext(swJs, {
+    self,
+    caches,
+    Request: Req,
+    Response,
+    URL,
+    location: loc,
+    fetch: async () => { throw new TypeError('offline'); },
+  });
+  const fire = (name, event = {}) => {
+    let result;
+    handlers[name]({
+      ...event,
+      waitUntil: p => { result = p; },
+      respondWith: p => { result = p; },
+    });
+    return result;
+  };
+  return { stores, deleted, fire, Req, state: () => ({ skipped, claimed }) };
+}
+
+test('F-06: clean SW update caches all CORE assets, removes prior cte-* cache, and preserves unrelated caches', async () => {
+  const h = createSwHarness({
+    initialCaches: {
+      'cte-v1': { './': 'old-shell', 'lib/campaign-assessment.mjs': 'old-module' },
+      'unrelated-origin-cache': { './': 'keep-me' },
+    },
+  });
+  await h.fire('install');
+  assert.equal(h.state().skipped, true);
+  await h.fire('activate');
+  assert.equal(h.state().claimed, true);
+  assert.equal(h.stores.has('cte-v2'), true);
+  assert.equal(h.stores.get('cte-v2').size, 14);
+  assert.equal(h.stores.has('cte-v1'), false);
+  assert.equal(h.stores.has('unrelated-origin-cache'), true);
+  const modRes = await h.fire('fetch', { request: new h.Req('lib/campaign-assessment.mjs') });
+  assert.equal(modRes.status, 200);
+  const apiRes = await h.fire('fetch', { request: new h.Req('/api/profiles') });
+  assert.equal(apiRes.status, 404);
+});
+
+test('F-06: interrupted update (network error or non-2xx HTTP) deletes partial cte-v2, avoids skipWaiting, and preserves prior caches', async () => {
+  for (const failMode of ['network', 'http']) {
+    const h = createSwHarness({
+      initialCaches: {
+        'cte-v1': { './': 'old-shell', 'lib/campaign-assessment.mjs': 'old-module' },
+        'unrelated-origin-cache': { './': 'keep-me' },
+      },
+      failAsset: 'lib/campaign-assessment.mjs',
+      failMode,
+    });
+    await assert.rejects(() => h.fire('install'));
+    assert.equal(h.state().skipped, false, `skipWaiting must not run on ${failMode} failure`);
+    assert.equal(h.stores.has('cte-v2'), false, `partial cte-v2 must be deleted on ${failMode} failure`);
+    assert.equal(h.stores.has('cte-v1'), true, `cte-v1 must remain intact on ${failMode} failure`);
+    assert.equal(h.stores.has('unrelated-origin-cache'), true);
+    // Scoped offline fetch must not read from unrelated-origin-cache
+    await assert.rejects(() => h.fire('fetch', { request: new h.Req('lib/campaign-assessment.mjs') }));
+  }
+});
+
+test('F-06: first-install failure rejects without skipWaiting or leaving partial caches behind', async () => {
+  const h = createSwHarness({ failAsset: 'lib/campaign-assessment.mjs', failMode: 'network' });
+  await assert.rejects(() => h.fire('install'));
+  assert.equal(h.state().skipped, false);
+  assert.equal(h.state().claimed, false);
+  assert.equal(h.stores.size, 0);
+  assert.deepEqual(h.deleted, ['cte-v2']);
 });

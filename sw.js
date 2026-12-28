@@ -1,6 +1,7 @@
 // Offline cache for the installed (home-screen) app. Everything from this site is network-first, so a push
 // to main shows up on the next online launch and the page never mixes old and new files; the last copy is
 // served offline. /api/* is never cached. Only Google Fonts are served from cache first.
+const CACHE_PREFIX = 'cte-';
 const CACHE = 'cte-v2';
 const CORE = [
   './',
@@ -19,12 +20,28 @@ const CORE = [
   'lib/intelligence-update.mjs',
 ];
 
+async function precacheAll() {
+  const c = await caches.open(CACHE);
+  const results = await Promise.allSettled(
+    CORE.map(u => c.add(new Request(u, { cache: 'reload' })))
+  );
+  const failed = results.find(r => r.status === 'rejected');
+  if (failed) {
+    await caches.delete(CACHE);
+    throw failed.reason;
+  }
+}
+
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => Promise.all(CORE.map(u => c.add(new Request(u, { cache: 'reload' })).catch(() => {})))).then(() => self.skipWaiting()));
+  e.waitUntil(precacheAll().then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', e => {
-  e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(
+    caches.keys()
+      .then(ks => Promise.all(ks.filter(k => k.startsWith(CACHE_PREFIX) && k !== CACHE).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
 });
 
 const put = (req, res) => {
@@ -32,9 +49,13 @@ const put = (req, res) => {
   return res;
 };
 
-const networkFirst = (req, key = req) => fetch(req).then(res => put(key, res)).catch(() => caches.match(key, { ignoreSearch: true }).then(r => r || Promise.reject(new Error('offline'))));
+const matchInCache = (req, opts) => caches.open(CACHE).then(c => c.match(req, opts));
 
-const staleWhileRevalidate = req => caches.match(req).then(hit => {
+const networkFirst = (req, key = req) => fetch(req)
+  .then(res => put(key, res))
+  .catch(() => matchInCache(key, { ignoreSearch: true }).then(r => r || Promise.reject(new Error('offline'))));
+
+const staleWhileRevalidate = req => matchInCache(req).then(hit => {
   const net = fetch(req).then(res => put(req, res));
   if (hit) { net.catch(() => {}); return hit; }
   return net;
