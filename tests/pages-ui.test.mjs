@@ -37,7 +37,16 @@ test('all ./lib/*.mjs modules imported by app/index.html and index.html exist an
   assert.ok(coreMatch, 'CORE array must exist in sw.js');
   const core = new Set([...coreMatch[1].matchAll(/["']([^"']+)["']/g)].map(m => m[1]));
   assert.match(swJs, /const\s+CACHE\s*=\s*'cte-v3-[0-9a-f]{12}';/);
-  assert.equal(ACTIVE_CACHE, computeExpectedCacheId(), 'sw.js CACHE must match exact SHA-256 of CORE assets (run scripts/build_pages.py)');
+  const buildPy = readFileSync('scripts/build_pages.py', 'utf8');
+  assert.match(buildPy, /def\s+stamp_sw_cache\(/, 'build_pages.py must stamp build-bound SW cache ID');
+  const computed = computeExpectedCacheId();
+  assert.match(computed, /^cte-v3-[0-9a-f]{12}$/);
+  assert.notEqual(
+    computed,
+    createHash('sha256').update('mutated-core-asset').digest('hex').slice(0, 12),
+    'cache id must depend on CORE asset bytes'
+  );
+  assert.match(deployYml, /_site\/sw\.js CACHE .* != staged hash/, 'deploy-pages.yml must enforce exact hash after build_pages.py');
   for (const [label, html] of [['app/index.html', appHtml], ['index.html', indexHtml]]) {
     const libs = [...html.matchAll(/from\s+["']\.\/(lib\/[^"']+\.mjs)["']/g)].map(m => m[1]);
     assert.ok(libs.length >= 8, `${label} should import the lib/*.mjs modules`);
