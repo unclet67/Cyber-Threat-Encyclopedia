@@ -40,7 +40,7 @@ jobs:
       - name: Verify staged Pages site
         run: |
           python3 - <<'PY'
-          import pathlib, re
+          import hashlib, pathlib, re
           site = pathlib.Path("_site")
           required = [
               "index.html", "sw.js", "manifest.webmanifest", "CNAME",
@@ -56,14 +56,26 @@ jobs:
           m = re.search(r"const\s+CORE\s*=\s*\[(.*?)\];", sw, re.S)
           if not m:
               raise SystemExit("CORE array not found in _site/sw.js")
-          for asset in re.findall(r"""["']([^"']+)["']""", m.group(1)):
+          core_assets = re.findall(r"""["']([^"']+)["']""", m.group(1))
+          for asset in core_assets:
               if asset == "./":
                   continue
               if not (site / asset).is_file():
                   missing.append(f"sw CORE:{asset}")
           if missing:
               raise SystemExit(f"Missing staged Pages files: {missing}")
-          print("Verified staged Pages site assets, lib/*.mjs imports, and sw.js CORE.")
+          mc = re.search(r"const\s+CACHE\s*=\s*'(cte-v3-[0-9a-f]{12})';", sw)
+          if not mc:
+              raise SystemExit("Missing build-bound cte-v3-<12hex> CACHE id in _site/sw.js")
+          h = hashlib.sha256()
+          for asset in core_assets:
+              raw = (site / ("index.html" if asset == "./" else asset)).read_bytes()
+              h.update(f"{asset}\0{len(raw)}\0".encode("utf-8"))
+              h.update(raw)
+          expected = f"cte-v3-{h.hexdigest()[:12]}"
+          if mc.group(1) != expected:
+              raise SystemExit(f"_site/sw.js CACHE '{mc.group(1)}' != staged hash '{expected}'")
+          print(f"Verified staged Pages site assets, lib/*.mjs imports, sw.js CORE, and cache id {expected}.")
           PY
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

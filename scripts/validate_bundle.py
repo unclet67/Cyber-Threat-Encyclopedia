@@ -320,10 +320,24 @@ def main():
         imported_libs = re.findall(r"""from\s+["']\./(lib/[^"']+\.mjs)["']""", app_html)
         sw_core = set()
         if os.path.exists("sw.js"):
+            import hashlib
             sw_text = open("sw.js", encoding="utf-8").read()
             m_core = re.search(r"const\s+CORE\s*=\s*\[(.*?)\];", sw_text, re.S)
+            m_cache = re.search(r"const\s+CACHE\s*=\s*'(cte-v3-[0-9a-f]{12})';", sw_text)
+            if not m_cache:
+                error("sw.js", "missing build-bound CACHE id (expected cte-v3-<12hex>)")
             if m_core:
-                sw_core = set(re.findall(r"""["']([^"']+)["']""", m_core.group(1)))
+                core_assets = re.findall(r"""["']([^"']+)["']""", m_core.group(1))
+                sw_core = set(core_assets)
+                if m_cache and all(os.path.isfile("index.html" if a == "./" else a) for a in core_assets):
+                    h = hashlib.sha256()
+                    for a in core_assets:
+                        raw = open("index.html" if a == "./" else a, "rb").read()
+                        h.update(f"{a}\0{len(raw)}\0".encode("utf-8"))
+                        h.update(raw)
+                    expected = f"cte-v3-{h.hexdigest()[:12]}"
+                    if m_cache.group(1) != expected:
+                        error("sw.js", f"CACHE id '{m_cache.group(1)}' does not match CORE asset hash '{expected}'; run scripts/build_pages.py")
             else:
                 error("sw.js", "missing CORE precache array")
         for lib_path in imported_libs:
