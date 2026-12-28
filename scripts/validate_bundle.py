@@ -317,6 +317,20 @@ def main():
         root_html = open("index.html", encoding="utf-8").read()
         if f"<body>\n{app_html}\n</body>" not in root_html:
             error("index.html", "root index.html is out of sync with app/index.html; run scripts/build_pages.py")
+        imported_libs = re.findall(r"""from\s+["']\./(lib/[^"']+\.mjs)["']""", app_html)
+        sw_core = set()
+        if os.path.exists("sw.js"):
+            sw_text = open("sw.js", encoding="utf-8").read()
+            m_core = re.search(r"const\s+CORE\s*=\s*\[(.*?)\];", sw_text, re.S)
+            if m_core:
+                sw_core = set(re.findall(r"""["']([^"']+)["']""", m_core.group(1)))
+            else:
+                error("sw.js", "missing CORE precache array")
+        for lib_path in imported_libs:
+            if not os.path.isfile(lib_path):
+                error("app/index.html", f"imports missing module '{lib_path}'")
+            if os.path.exists("sw.js") and lib_path not in sw_core:
+                error("sw.js", f"CORE is missing imported module '{lib_path}'")
 
     print(f"Checked {len(actors)} actors and {len(scenarios)} scenarios, exported {exported}.")
     return finish()

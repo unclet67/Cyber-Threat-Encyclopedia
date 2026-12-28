@@ -33,10 +33,38 @@ jobs:
         run: |
           mkdir -p _site/data/enrichment
           cp index.html sw.js manifest.webmanifest CNAME _site/
-          cp -r icons _site/
+          cp -r icons lib _site/
           cp data/bundle.json _site/data/
           cp data/enrichment/galaxy.json data/enrichment/NOTICE.md _site/data/enrichment/
           touch _site/.nojekyll
+      - name: Verify staged Pages site
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          site = pathlib.Path("_site")
+          required = [
+              "index.html", "sw.js", "manifest.webmanifest", "CNAME",
+              "data/bundle.json", "data/enrichment/galaxy.json",
+              "data/enrichment/NOTICE.md", ".nojekyll",
+          ]
+          missing = [p for p in required if not (site / p).is_file()]
+          html = (site / "index.html").read_text(encoding="utf-8")
+          for mod in re.findall(r"""from\s+["']\.\/(lib\/[^"']+\.mjs)["']""", html):
+              if not (site / mod).is_file():
+                  missing.append(mod)
+          sw = (site / "sw.js").read_text(encoding="utf-8")
+          m = re.search(r"const\s+CORE\s*=\s*\[(.*?)\];", sw, re.S)
+          if not m:
+              raise SystemExit("CORE array not found in _site/sw.js")
+          for asset in re.findall(r"""["']([^"']+)["']""", m.group(1)):
+              if asset == "./":
+                  continue
+              if not (site / asset).is_file():
+                  missing.append(f"sw CORE:{asset}")
+          if missing:
+              raise SystemExit(f"Missing staged Pages files: {missing}")
+          print("Verified staged Pages site assets, lib/*.mjs imports, and sw.js CORE.")
+          PY
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -66,7 +66,7 @@ main{max-width:1240px;margin:0 auto;padding-block:20px 60px}
 .listhead{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:8px}
 .listhead .count{font:500 13px var(--mono);color:var(--muted)}
 .rows{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);overflow:hidden}
-.row{display:grid;grid-template-columns:28px minmax(0,1fr) 120px 92px;gap:12px;align-items:center;padding:11px 14px;border-top:1px solid var(--line);cursor:pointer}
+.row{display:grid;grid-template-columns:28px minmax(0,1fr) 120px 100px;gap:12px;align-items:center;padding:11px 14px;border-top:1px solid var(--line);cursor:pointer}
 .row:first-child{border-top:0}
 .row:hover{background:var(--sunk)}
 .row .nm{font:600 17px/1.2 var(--display);letter-spacing:.005em}
@@ -77,7 +77,7 @@ main{max-width:1240px;margin:0 auto;padding-block:20px 60px}
 .chip.rr{background:var(--warn-soft);color:var(--warn);border-color:transparent}
 .chip.ok{color:var(--ok)}
 .chip.flag{background:var(--bad-soft);color:var(--bad);border-color:transparent}
-.meter{display:grid;grid-template-columns:repeat(10,1fr);gap:2px;width:92px}
+.meter{display:grid;grid-template-columns:repeat(11,1fr);gap:2px;width:100px}
 .meter i{height:8px;border-radius:1px;background:var(--line)}
 .meter i.p{background:var(--warn)} .meter i.c{background:var(--ok)}
 .cbx{width:18px;height:18px;accent-color:var(--accent)}
@@ -246,7 +246,7 @@ const SECTIONS = [
 ];
 // The profile schema carries 10 required analytic sections plus sources; sources count toward completeness.
 const S = {actors:new Map(), loaded:false, dbErr:null, country:"ALL", status:"ALL", q:"", view:"list", id:null, cmp:[], limit:60, admin:false, uid:null, editing:null, scenarios:[], inject:null};
-const TACTICS = ["reconnaissance","resource-development","initial-access","execution","persistence","privilege-escalation","defense-evasion","credential-access","discovery","lateral-movement","collection","command-and-control","exfiltration","impact"];
+const TACTICS = ["reconnaissance","resource-development","initial-access","execution","persistence","privilege-escalation","defense-evasion","stealth","defense-impairment","credential-access","discovery","lateral-movement","collection","command-and-control","exfiltration","impact"];
 const tacLabel = t => t.split("-").map(w=>w==="and"?"and":w[0].toUpperCase()+w.slice(1)).join(" ");
 const tacRank = x => { const r=arr(x.tactics).map(t=>TACTICS.indexOf(t)).filter(i=>i>=0); return r.length?Math.min(...r):99; };
 let db = null, user = null, siteMode = false, research = null;
@@ -379,10 +379,10 @@ function renderList(){
     h("div",{class:"note"}, "Primary names follow Microsoft's taxonomy (Typhoon = China, Blizzard = Russia, Sandstorm = Iran, Sleet = North Korea, Tempest = financially motivated, Tsunami = private-sector offensive actors, Storm-#### = in development). The four focus countries come first; other Microsoft-tracked actors are grouped below them. Where a source record has no single Microsoft name, the source name is kept and the record is flagged.")
   );
   const col=h("section",{});
-  const done=all.filter(a=>a.provenance?.origin==="import+research" || isComplete(a)).filter(a=>S.country==="ALL"||a.country===S.country);
+  const done=all.filter(a=>a.featured === true).filter(a=>S.country==="ALL"||a.country===S.country);
   if (done.length && !S.q && S.status!=="FLAG"){
     const fw=h("div",{class:"features"});
-    done.sort((x,y)=>(y.featured?1:0)-(x.featured?1:0)||x.primaryName.localeCompare(y.primaryName)).forEach(a=>{
+    done.sort((x,y)=>x.primaryName.localeCompare(y.primaryName)).slice(0, 6).forEach(a=>{
       const blurb=s(a.objectives).split(/(?<=\.)\s/)[0]||"";
       fw.append(h("div",{class:`feature c-${a.country}`},
         h("div",{}, h("div",{class:"eyebrow"}, `Researched profile · ${states(a).filter(x=>x==="c").length}/11 complete`), h("h2",{},a.primaryName), h("p",{}, blurb.length>180?blurb.slice(0,177)+"…":blurb)),
@@ -540,7 +540,7 @@ function renderCompare(){
     ["Software",a=>arr(a.capabilities?.software).length?h("div",{}, a.capabilities.software.map((x,i)=>h("span",{class:swCount.get(x.name)>1?"shared":""}, (i?", ":"")+x.name))):cell("")],
     ["Observed-unique ATT&CK IDs",a=>comparison.actors.find(x=>x.id===a.id).observedUniqueTechniques.join(", ")||"None recorded / coverage unknown"],
     ["ATT&CK count",a=>h("span",{class:"mono"},`${arr(a.attack).length} techniques · ${arr(a.attack).filter(t=>count.get(t.id)>1).length} shared`)],
-    ["Tactic coverage",a=>{ const c=new Map(); arr(a.attack).forEach(t=>arr(t.tactics).forEach(x=>c.set(x,(c.get(x)||0)+1))); return c.size?h("div",{class:"tac",style:"white-space:normal"}, TACTICS.filter(x=>c.has(x)).map(x=>`${tacLabel(x)} ${c.get(x)}`).join(" · ")):cell(""); }],
+    ["Tactic coverage",a=>{ const c=new Map(); arr(a.attack).forEach(t=>arr(t.tactics).forEach(x=>c.set(x,(c.get(x)||0)+1))); const ordered=[...TACTICS.filter(x=>c.has(x)),...[...c.keys()].filter(x=>!TACTICS.includes(x)).sort()]; return c.size?h("div",{class:"tac",style:"white-space:normal"}, ordered.map(x=>`${tacLabel(x)} ${c.get(x)}`).join(" · ")):cell(""); }],
     ["Campaigns",a=>arr(a.campaigns).length?h("ul",{class:"tight"},a.campaigns.map(c=>h("li",{},(c.date?c.date+" · ":"")+(c.name||"")))):cell("")],
     ["Adversary (Diamond)",a=>cell(a.diamond?.adversary)],
     ["Infrastructure (Diamond)",a=>cell(a.diamond?.infrastructure)],

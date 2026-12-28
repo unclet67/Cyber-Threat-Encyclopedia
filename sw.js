@@ -1,8 +1,23 @@
 // Offline cache for the installed (home-screen) app. Everything from this site is network-first, so a push
 // to main shows up on the next online launch and the page never mixes old and new files; the last copy is
 // served offline. /api/* is never cached. Only Google Fonts are served from cache first.
-const CACHE = 'cte-v1';
-const CORE = ['./', 'data/bundle.json', 'data/enrichment/galaxy.json', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png'];
+const CACHE = 'cte-v2';
+const CORE = [
+  './',
+  'data/bundle.json',
+  'data/enrichment/galaxy.json',
+  'manifest.webmanifest',
+  'icons/icon-180.png',
+  'icons/icon-192.png',
+  'lib/galaxy.mjs',
+  'lib/campaign-records.mjs',
+  'lib/report.mjs',
+  'lib/campaign-timeline.mjs',
+  'lib/actor-comparison.mjs',
+  'lib/intelligence-gaps.mjs',
+  'lib/campaign-assessment.mjs',
+  'lib/intelligence-update.mjs',
+];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => Promise.all(CORE.map(u => c.add(new Request(u, { cache: 'reload' })).catch(() => {})))).then(() => self.skipWaiting()));
