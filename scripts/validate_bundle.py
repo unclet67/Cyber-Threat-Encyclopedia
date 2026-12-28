@@ -185,8 +185,22 @@ def check_actor(a, seen, all_ids):
                 if not isinstance(sr, str) or sr not in ref_set:
                     error(cw, f"cites source '{sr}' which is not in sources")
             c_src_set = {sr for sr in c_srcs if isinstance(sr, str)}
-        if "evidenceStatus" in c and c["evidenceStatus"] != "stale":
-            error(cw, f"invalid evidenceStatus '{c['evidenceStatus']}' (expected 'stale')")
+        if "campaignId" in c:
+            if not isinstance(c["campaignId"], str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{3,79}", c["campaignId"]):
+                error(cw, f"invalid campaignId '{c['campaignId']}'")
+        if "evidenceStatus" in c and c["evidenceStatus"] not in {"pending", "current", "stale", "rejected"}:
+            error(cw, f"invalid evidenceStatus '{c['evidenceStatus']}' (expected pending, current, stale, or rejected)")
+        if "evidenceReview" in c:
+            er = c["evidenceReview"]
+            if not isinstance(er, dict):
+                error(cw, "'evidenceReview' must be an object")
+            elif c.get("evidenceStatus") == "current":
+                for rk in ("status", "reviewer", "reviewedAt", "rationale", "contextVersion", "evidenceVersion"):
+                    if not isinstance(er.get(rk), str) or not er[rk].strip():
+                        error(cw, f"evidenceReview missing non-empty '{rk}'")
+        if "evidenceHistory" in c:
+            if not isinstance(c["evidenceHistory"], list) or len(c["evidenceHistory"]) > 50:
+                error(cw, "'evidenceHistory' must be a list with at most 50 entries")
         if "evidence" in c:
             ev_list = c["evidence"]
             if not isinstance(ev_list, list) or len(ev_list) > 40:

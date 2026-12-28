@@ -185,3 +185,125 @@ test('rejects malformed non-UUID requestId values', async () => {
   const bad = await handleResearch(request('POST', '', { actorId: 'salt-typhoon', focus: '', requestId: '-'.repeat(36) }), env, snapshot, never);
   assert.equal(bad.status, 400);
 });
+
+test('F-03: blocks taxonomy/uncertain leakage and ungrounded claims even on dual-use sources while accepting bound actor-reporting drafts', () => {
+  const makeDraft = (overrides) => {
+    const base = completion();
+    const part = base.output[1].content[0];
+    const draft = {
+      summary: 'Fixture Windows Server 2012 R2 [R1]',
+      cautions: [],
+      sections: Object.fromEntries(Object.keys(sectionSchemas).map(k => [k, null])),
+      sources: [{ ref: 'R1', date: '2025-01-01', publisher: 'Fixture', title: 'Advisory | R2', url: sourceUrl }],
+      ...overrides,
+    };
+    part.text = JSON.stringify(draft);
+    return base;
+  };
+  const dualFindings = [
+    { category: 'actor-reporting', claim: 'Fixture report describes telecom intrusion activity [R1].', confidence: 'moderate', gap: '' },
+    { category: 'taxonomy', claim: 'Fixture taxonomy label changed for indicator removal [R1].', confidence: 'high', gap: '' },
+  ];
+
+  // Dual-use source copying taxonomy claim into objectives -> REJECT
+  assert.throws(() => parseResearch(makeDraft({
+    findings: dualFindings,
+    sections: { ...Object.fromEntries(Object.keys(sectionSchemas).map(k => [k, null])), objectives: 'Fixture taxonomy label changed [R1].' },
+  }), jobId), /Taxonomy and unresolved/);
+
+  // Dual-use source copying uncertain claim into objectives -> REJECT
+  assert.throws(() => parseResearch(makeDraft({
+    findings: [
+      { category: 'actor-reporting', claim: 'Fixture report describes telecom intrusion activity [R1].', confidence: 'moderate', gap: '' },
+      { category: 'uncertain', claim: 'Unverified link to separate regional proxy cluster [R1].', confidence: 'low', gap: 'Needs corroboration' },
+    ],
+    sections: { ...Object.fromEntries(Object.keys(sectionSchemas).map(k => [k, null])), objectives: 'Unverified link to separate regional proxy cluster [R1].' },
+  }), jobId), /Taxonomy and unresolved/);
+
+  // Mixed section (valid sentence + taxonomy sentence) -> REJECT
+  assert.throws(() => parseResearch(makeDraft({
+    findings: dualFindings,
+    sections: { ...Object.fromEntries(Object.keys(sectionSchemas).map(k => [k, null])), objectives: 'Fixture report describes telecom intrusion activity [R1]. Fixture taxonomy label changed [R1].' },
+  }), jobId), /Taxonomy and unresolved/);
+
+  // Unrelated actor claim sharing same ref -> REJECT
+  assert.throws(() => parseResearch(makeDraft({
+    findings: dualFindings,
+    sections: { ...Object.fromEntries(Object.keys(sectionSchemas).map(k => [k, null])), objectives: 'Deploys destructive wiper malware against hospitals [R1].' },
+  }), jobId), /not demonstrably grounded/);
+
+  // Nested campaign and attribution leakage -> REJECT
+  assert.throws(() => parseResearch(makeDraft({
+    findings: dualFindings,
+    sections: { ...Object.fromEntries(Object.keys(sectionSchemas).map(k => [k, null])), campaigns: [{ date: '2025-01', name: 'Camp', summary: 'Fixture taxonomy label changed [R1].', sources: ['R1'] }] },
+  }), jobId), /Taxonomy and unresolved/);
+  assert.throws(() => parseResearch(makeDraft({
+    findings: dualFindings,
+    sections: { ...Object.fromEntries(Object.keys(sectionSchemas).map(k => [k, null])), attribution: { sponsor: 'Fixture taxonomy label changed [R1].', confidence: 'Low [R1].', basis: 'Telecom intrusion [R1].' } },
+  }), jobId), /Taxonomy and unresolved/);
+
+  // Multi-source section where second source only backs taxonomy -> REJECT
+  const twoSrc = makeDraft({
+    sources: [
+      { ref: 'R1', date: '2025-01-01', publisher: 'Fixture', title: 'Report 1', url: sourceUrl },
+      { ref: 'R2', date: '2025-01-02', publisher: 'MITRE', title: 'Release', url: sourceUrl },
+    ],
+    findings: [
+      { category: 'actor-reporting', claim: 'Fixture report describes telecom intrusion activity [R1].', confidence: 'moderate', gap: '' },
+      { category: 'taxonomy', claim: 'ATT&CK renamed subtechnique [R2].', confidence: 'high', gap: '' },
+    ],
+    sections: { ...Object.fromEntries(Object.keys(sectionSchemas).map(k => [k, null])), objectives: 'Telecom intrusion activity [R1] [R2].' },
+  });
+  assert.throws(() => parseResearch(twoSrc, jobId), /Taxonomy and unresolved/);
+
+  // Positive control: typed sectionBindings + genuine actor-reporting claim passes, preserves taxonomy note, R2, and pipes
+  const positive = parseResearch(makeDraft({
+    findings: [
+      { id: 'F1', category: 'actor-reporting', claim: 'Fixture report describes telecom intrusion activity on Windows Server 2012 R2 [R1].', confidence: 'moderate', gap: '' },
+      { id: 'F2', category: 'taxonomy', claim: 'Fixture taxonomy label changed [R1].', confidence: 'high', gap: '' },
+    ],
+    sectionBindings: [{ section: 'objectives', findingIds: ['F1'] }],
+    sections: { ...Object.fromEntries(Object.keys(sectionSchemas).map(k => [k, null])), objectives: 'Telecom intrusion activity observed on Windows Server 2012 R2 [R1].' },
+  }), jobId);
+  assert.equal(positive.sources[0].ref, 'R-a1234567-1');
+  assert.equal(positive.sources[0].title, 'Advisory | R2');
+  assert.ok(positive.sections.objectives.includes('Windows Server 2012 R2'));
+  assert.equal(positive.findings[1].category, 'taxonomy');
+
+  // Binding a section to a taxonomy finding ID -> REJECT
+  assert.throws(() => parseResearch(makeDraft({
+    findings: [
+      { id: 'F1', category: 'actor-reporting', claim: 'Fixture report describes telecom intrusion activity [R1].', confidence: 'moderate', gap: '' },
+      { id: 'F2', category: 'taxonomy', claim: 'Fixture taxonomy label changed [R1].', confidence: 'high', gap: '' },
+    ],
+    sectionBindings: [{ section: 'objectives', findingIds: ['F2'] }],
+    sections: { ...Object.fromEntries(Object.keys(sectionSchemas).map(k => [k, null])), objectives: 'Telecom intrusion activity [R1].' },
+  }), jobId), /Taxonomy and unresolved/);
+});
+
+test('F-04: normalizes uppercase/mixed-case UUIDs to canonical lowercase, deduplicates case variants, and emits recognized refs', async () => {
+  const env = { DB: database(), OPENAI_API_KEY: 'test-secret' };
+  let providerCalls = 0;
+  const provider = async () => {
+    providerCalls++;
+    const c = completion();
+    const d = JSON.parse(c.output[1].content[0].text);
+    d.sources[0].date = '2025-01-01';
+    d.sources[0].title = 'Advisory | Windows 2012 R2';
+    c.output[1].content[0].text = JSON.stringify(d);
+    return Response.json({ id: 'resp_upper', ...c });
+  };
+  const upper = jobId.toUpperCase();
+  const mixed = jobId.slice(0, 4).toUpperCase() + jobId.slice(4);
+  const first = await (await handleResearch(request('POST', '', { actorId: 'salt-typhoon', focus: 'R2', requestId: upper }), env, snapshot, provider)).json();
+  const second = await (await handleResearch(request('POST', '', { actorId: 'salt-typhoon', focus: 'R2', requestId: mixed }), env, snapshot, provider)).json();
+  assert.equal(providerCalls, 1);
+  assert.equal(first.job.id, jobId);
+  assert.equal(second.job.id, jobId);
+  assert.equal(first.job.draft.sources[0].ref, 'R-a1234567-1');
+  assert.match(first.job.draft.sources[0].ref, /^R-[0-9a-f]{8}-\d+$/);
+  assert.equal(first.job.draft.sources[0].title, 'Advisory | Windows 2012 R2');
+  const getUpper = await (await handleResearch(request('GET', `?job=${upper}`), env, snapshot, provider)).json();
+  assert.equal(getUpper.job.id, jobId);
+  assert.equal(providerCalls, 1);
+});

@@ -111,3 +111,87 @@ test('validates records and fails closed when database is unavailable', async ()
   assert.equal((await handleProfiles(request('PUT', { actor: validCampActor, expectedRevision: 0 }), db, seed)).status, 200);
   assert.equal((await handleProfiles(request(), null, seed)).status, 503);
 });
+
+test('F-01/F-02: authoritative server enforces anti-forgery, rename staleness, explicit review, and preserves 437 canonical actors', async () => {
+  const { computeCampaignContextVersion, computeCampaignEvidenceVersion } = await import('../lib/campaign-records.mjs');
+  const db = database();
+  for (const a of seed.actors) {
+    const r = await handleProfiles(request('PUT', { actor: a, expectedRevision: 0 }), db, seed);
+    assert.equal(r.status, 200, `no-op PUT failed for ${a.id}`);
+  }
+
+  const db2 = database();
+  const base = {
+    ...actor,
+    sources: [{ ref: 'S1', title: 'Report | Part 2', publisher: 'Pub', date: '2025-01-01', url: 'https://ok.test/r1' }],
+    objectives: 'Obj [S1]',
+    identification: { summary: 'Sum [S1]', firstObserved: '2024', notes: '' },
+    attribution: { sponsor: '', confidence: '', basis: '' },
+    targeting: { sectors: [], regions: [], notes: '' },
+    capabilities: { summary: '', software: [] },
+    attack: [],
+    diamond: { adversary: '', capability: '', infrastructure: '', victim: '' },
+    gaps: [],
+    implications: { jipoe: '', jcc2: '' },
+    campaigns: [{
+      campaignId: 'cmp-srv-01',
+      date: '2025-01',
+      name: 'Original Campaign',
+      summary: 'Text [S1]',
+      sources: ['S1'],
+      evidence: [{ element: 'victim', text: 'Telecom sector', excerpt: 'Targeted telecoms.', sourceRef: 'S1' }],
+    }],
+  };
+
+  // Direct PUT cannot forge current status or evidenceReview
+  const forgedStatus = await handleProfiles(request('PUT', {
+    actor: { ...base, campaigns: [{ ...base.campaigns[0], evidenceStatus: 'current' }] }, expectedRevision: 0,
+  }), db2, seed);
+  assert.equal(forgedStatus.status, 400);
+  const forgedReview = await handleProfiles(request('PUT', {
+    actor: { ...base, campaigns: [{ ...base.campaigns[0], evidenceReview: { status: 'current', reviewer: 'spoof', reviewedAt: '2025-01-01T00:00:00Z', rationale: 'Spoofed review record', contextVersion: 'ctx-x', evidenceVersion: 'ev-y', itemCount: 1 } }] }, expectedRevision: 0,
+  }), db2, seed);
+  assert.equal(forgedReview.status, 400);
+
+  // Legitimate save stores evidence as pending
+  const save1 = await (await handleProfiles(request('PUT', { actor: base, expectedRevision: 0 }), db2, seed)).json();
+  assert.equal(save1.actor.campaigns[0].evidenceStatus, 'pending');
+
+  // Review endpoint enforces auth/origin/revision/version
+  const camp1 = save1.actor.campaigns[0];
+  const ctx1 = computeCampaignContextVersion(actor.id, camp1, save1.actor.sources);
+  const ev1 = computeCampaignEvidenceVersion(camp1.evidence);
+  const reviewBody = {
+    action: 'review-campaign-evidence',
+    actorId: actor.id,
+    expectedRevision: 1,
+    campaignId: camp1.campaignId,
+    campaignName: camp1.name,
+    expectedContextVersion: ctx1,
+    expectedEvidenceVersion: ev1,
+    decision: 'approve',
+    confirmFullSet: true,
+    rationale: 'Reviewed full evidence set against primary report S1.',
+  };
+  assert.equal((await handleProfiles(request('PUT', reviewBody, null), db2, seed)).status, 401);
+  assert.equal((await handleProfiles(request('PUT', reviewBody, 'owner', 'https://evil.test'), db2, seed)).status, 403);
+  assert.equal((await handleProfiles(request('PUT', { ...reviewBody, expectedRevision: 0 }), db2, seed)).status, 409);
+  assert.equal((await handleProfiles(request('PUT', { ...reviewBody, expectedContextVersion: 'ctx-stale' }), db2, seed)).status, 409);
+  assert.equal((await handleProfiles(request('PUT', { ...reviewBody, confirmFullSet: false }), db2, seed)).status, 400);
+
+  // Legitimate approval succeeds and records trusted header reviewer
+  const revResp = await handleProfiles(request('PUT', reviewBody, 'trusted-analyst'), db2, seed);
+  assert.equal(revResp.status, 409); // isolated per-user DB (seed is revision 0 for other user)
+  const revOk = await (await handleProfiles(request('PUT', reviewBody, 'owner'), db2, seed)).json();
+  assert.equal(revOk.actor.campaigns[0].evidenceStatus, 'current');
+  assert.equal(revOk.actor.campaigns[0].evidenceReview.reviewer, 'owner');
+
+  // Direct API rename of validly current campaign downgrades to stale and preserves history
+  const renamedResp = await (await handleProfiles(request('PUT', {
+    actor: { ...revOk.actor, campaigns: [{ ...revOk.actor.campaigns[0], name: 'Renamed Campaign' }] },
+    expectedRevision: revOk.actor._revision,
+  }), db2, seed)).json();
+  assert.equal(renamedResp.actor.campaigns[0].evidenceStatus, 'stale');
+  assert.equal(renamedResp.actor.campaigns[0].evidenceReview, undefined);
+  assert.equal(renamedResp.actor.campaigns[0].evidenceHistory.at(-1).previousName, 'Original Campaign');
+});

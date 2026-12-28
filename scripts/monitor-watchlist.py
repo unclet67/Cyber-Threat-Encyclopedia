@@ -25,6 +25,7 @@ ALLOWED_HOSTS = {
     'raw.githubusercontent.com',
 }
 MAX_FEED_BYTES = 4000000
+MAX_REDIRECTS = 5
 SAFE_VALUE_ERRORS = {
     'Feed exceeds 4 MB ceiling',
     'Response is HTML, not an RSS or Atom feed',
@@ -33,6 +34,7 @@ SAFE_VALUE_ERRORS = {
     'Response is not a ROLIE JSON feed',
     'Unapproved feed host',
     'Unapproved feed redirect',
+    'Redirect limit exceeded',
 }
 
 def clean(value):
@@ -50,11 +52,49 @@ def allowed_feed_url(url):
         u=urllib.parse.urlsplit(url)
     except ValueError:
         return False
-    if u.scheme != 'https' or u.hostname not in ALLOWED_HOSTS:
+    if u.scheme != 'https' or not u.hostname or u.username or u.password or u.hostname not in ALLOWED_HOSTS:
         return False
-    if u.hostname == 'raw.githubusercontent.com' and not u.path.startswith('/cisagov/CSAF/'):
-        return False
+    if u.hostname == 'raw.githubusercontent.com':
+        segments = urllib.parse.unquote(u.path).split('/')
+        if '..' in segments or not u.path.startswith('/cisagov/CSAF/'):
+            return False
     return True
+
+class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        chain = list(getattr(req, '_redirect_chain', [req.full_url]))
+        if len(chain) > MAX_REDIRECTS or resolved in chain:
+            raise ValueError('Redirect limit exceeded')
+        if not allowed_feed_url(resolved):
+            raise ValueError('Unapproved feed redirect')
+        redirected = urllib.request.Request(
+            resolved,
+            headers={
+                'User-Agent': 'Cyber-Threat-Encyclopedia-Monitor/1.0',
+                'Accept': req.get_header('Accept', 'application/rss+xml, application/atom+xml, application/json, application/xml, text/xml'),
+            },
+        )
+        redirected._redirect_chain = chain + [resolved]
+        return redirected
+
+def fetch_feed(url, max_bytes, timeout, opener=None):
+    if not allowed_feed_url(url):
+        raise ValueError('Unapproved feed host')
+    if opener is None:
+        opener = urllib.request.build_opener(SafeRedirectHandler())
+    request = urllib.request.Request(
+        url,
+        headers={
+            'User-Agent': 'Cyber-Threat-Encyclopedia-Monitor/1.0',
+            'Accept': 'application/rss+xml, application/atom+xml, application/json, application/xml, text/xml',
+        },
+    )
+    request._redirect_chain = [url]
+    with opener.open(request, timeout=timeout) as response:
+        if not allowed_feed_url(response.url):
+            raise ValueError('Unapproved feed redirect')
+        return response.read(max_bytes + 1)
 
 def sanitize_feed_error(error):
     if isinstance(error, urllib.error.HTTPError):
@@ -189,11 +229,11 @@ def main():
     feeds=config['feeds'][:8]
     for feed in feeds:
         try:
-            if not allowed_feed_url(feed['url']):raise ValueError('Unapproved feed host')
-            request=urllib.request.Request(feed['url'],headers={'User-Agent':'Cyber-Threat-Encyclopedia-Monitor/1.0','Accept':'application/rss+xml, application/atom+xml, application/json, application/xml, text/xml'})
-            with urllib.request.urlopen(request,timeout=min(config['requestTimeoutSeconds'],20)) as response:
-                if not allowed_feed_url(response.url):raise ValueError('Unapproved feed redirect')
-                raw=response.read(min(config['maxFeedBytes'],MAX_FEED_BYTES)+1)
+            raw = fetch_feed(
+                feed['url'],
+                min(config['maxFeedBytes'], MAX_FEED_BYTES),
+                min(config['requestTimeoutSeconds'], 20),
+            )
             items=parse_feed(raw,feed['format'])
             found,seen=review_candidates(items,actors,seen,now,min(config['lookbackDays'],14),feed['name'],excluded_aliases=excluded_aliases)
             candidates.extend(found);successful+=1

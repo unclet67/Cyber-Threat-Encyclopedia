@@ -17,11 +17,32 @@ test('campaign assessment never promotes actor-level facts; unsupported elements
  assert.equal(draft.status,'draft');assert.equal(draft.publishable,false);assert.equal(JSON.stringify(actor),before);
  assert.ok(draft.jipoe.pirs.length);assert.ok(draft.jipoe.eeis.length);
 });
-test('accepts only campaign-linked evidence with a real excerpt and dated citation',()=>{
- const a=structuredClone(actor);a.campaigns[0].evidence=[{element:'victim',text:'Telecom operators',excerpt:'The campaign targeted telecom operators.',sourceRef:'S1'}];
- const d=createCampaignAssessmentDraft(a,'Documented campaign');assert.equal(d.diamond.victim.claims[0].classification,'sourced_fact');assert.equal(d.diamond.victim.claims[0].source_date,'2025-09-01');
- a.campaigns[0].sources=[];assert.equal(createCampaignAssessmentDraft(a,'Documented campaign').diamond.victim.claims[0].classification,'unknown');
- a.campaigns[0].sources=['S1'];a.sources[0].date='2025-02-30';assert.equal(createCampaignAssessmentDraft(a,'Documented campaign').diamond.victim.claims[0].classification,'unknown');
+test('accepts only explicitly reviewed campaign-linked evidence with a real excerpt and dated citation',async()=>{
+ const {computeCampaignContextVersion,computeCampaignEvidenceVersion,reviewCampaignEvidence}=await import('../lib/campaign-records.mjs');
+ const a=structuredClone(actor);
+ a.campaigns[0].campaignId='cmp-doc-001';
+ a.campaigns[0].evidence=[{element:'victim',text:'Telecom operators',excerpt:'The campaign targeted telecom operators.',sourceRef:'S1'}];
+ // Legacy/unreviewed evidence must stay unknown (pending review)
+ const unreviewed=createCampaignAssessmentDraft(a,'Documented campaign');
+ assert.equal(unreviewed.diamond.victim.claims[0].classification,'unknown');
+ assert.equal(unreviewed.evidenceLifecycle.status,'pending');
+ // Explicit version-bound review produces sourced_fact
+ const res=reviewCampaignEvidence(a,{
+  campaignId:'cmp-doc-001',
+  expectedContextVersion:computeCampaignContextVersion(a.id,a.campaigns[0],a.sources),
+  expectedEvidenceVersion:computeCampaignEvidenceVersion(a.campaigns[0].evidence),
+  decision:'approve',confirmFullSet:true,rationale:'Reviewed victim excerpt against dated reporting.',reviewer:'owner',
+ });
+ const reviewed={...a,campaigns:res.campaigns};
+ const d=createCampaignAssessmentDraft(reviewed,'Documented campaign');
+ assert.equal(d.diamond.victim.claims[0].classification,'sourced_fact');
+ assert.equal(d.diamond.victim.claims[0].source_date,'2025-09-01');
+ assert.equal(d.diamond.victim.claims[0].review_status,'current');
+ // Mutating campaign sources or source date invalidates review and reverts to unknown
+ const noSrc=structuredClone(reviewed);noSrc.campaigns[0].sources=[];
+ assert.equal(createCampaignAssessmentDraft(noSrc,'Documented campaign').diamond.victim.claims[0].classification,'unknown');
+ const badDate=structuredClone(reviewed);badDate.sources[0].date='2025-02-30';
+ assert.equal(createCampaignAssessmentDraft(badDate,'Documented campaign').diamond.victim.claims[0].classification,'unknown');
 });
 test('assessment persistence is private, stale-safe and never updates profiles',async()=>{
  const {handleAssessments}=await import('../server/assessments.mjs');const db=database(),snapshot={actors:[actor]};

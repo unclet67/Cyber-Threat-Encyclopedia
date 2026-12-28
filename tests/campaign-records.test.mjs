@@ -1,27 +1,228 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeCampaignEdits } from '../lib/campaign-records.mjs';
-const previous=[{date:'2025',name:'Campaign',summary:'Summary [S1]',sources:['S1'],evidence:[{element:'victim',text:'Victim',excerpt:'Source excerpt',sourceRef:'S1'}],customMetadata:'preserve'}];
-test('unrelated profile saves preserve campaign evidence and unknown metadata',()=>{
- const edited=[{date:'2025',name:'Campaign',summary:'Summary [S1]',sources:['S1']}];
- const result=mergeCampaignEdits(previous,edited);assert.deepEqual(result[0].evidence,previous[0].evidence);assert.equal(result[0].customMetadata,'preserve');assert.equal(result[0].evidenceStatus,undefined);
+import {
+  computeCampaignContextVersion,
+  computeCampaignEvidenceVersion,
+  isValidEvidenceReview,
+  mergeCampaignEdits,
+  reviewCampaignEvidence,
+} from '../lib/campaign-records.mjs';
+
+const baseSources = [
+  { ref: 'S1', title: 'Report One', publisher: 'CISA', url: 'https://example.invalid/s1', date: '2025-01-01' },
+  { ref: 'S2', title: 'Report Two', publisher: 'MSFT', url: 'https://example.invalid/s2', date: '2025-02-01' },
+];
+const baseEvidence = [
+  { element: 'victim', text: 'Telecom operators', excerpt: 'Targeted telecom operators.', sourceRef: 'S1' },
+  { element: 'infrastructure', text: 'SOHO routers', excerpt: 'Compromised SOHO routers.', sourceRef: 'S1' },
+];
+const baseActor = () => ({
+  id: 'synthetic-actor',
+  sources: structuredClone(baseSources),
+  campaigns: [{
+    campaignId: 'cmp-0001',
+    date: '2025-01',
+    name: 'Campaign Alpha',
+    summary: 'Summary [S1]',
+    sources: ['S1'],
+    evidence: structuredClone(baseEvidence),
+    customMetadata: 'preserve',
+  }],
 });
-test('changed campaign content keeps evidence but marks it stale; ambiguous names fail explicitly',()=>{
- const result=mergeCampaignEdits(previous,[{...previous[0],summary:'Changed summary [S1]'}]);assert.equal(result[0].evidenceStatus,'stale');assert.equal(result[0].evidence.length,1);
- assert.throws(()=>mergeCampaignEdits(previous,[previous[0],previous[0]]),/unique/i);
- assert.throws(()=>mergeCampaignEdits([previous[0],previous[0]],[previous[0]]),/ambiguous/i);
+
+function approve(actor, campaignName = 'Campaign Alpha', reviewer = 'analyst-1') {
+  const camp = actor.campaigns.find(c => c.name === campaignName);
+  const res = reviewCampaignEvidence(actor, {
+    campaignId: camp.campaignId,
+    campaignName: camp.name,
+    expectedContextVersion: computeCampaignContextVersion(actor.id, camp, actor.sources),
+    expectedEvidenceVersion: computeCampaignEvidenceVersion(camp.evidence),
+    decision: 'approve',
+    confirmFullSet: true,
+    rationale: 'Reviewed all cited evidence items against original dated sources.',
+    reviewer,
+    now: '2025-03-01T12:00:00Z',
+  });
+  return { ...actor, campaigns: res.campaigns };
+}
+
+test('unrelated edits and source-ref reordering preserve metadata and valid current review', () => {
+  const reviewed = approve(baseActor());
+  const camp = reviewed.campaigns[0];
+  assert.equal(isValidEvidenceReview(reviewed, camp), true);
+  // Same source refs reordered + extra metadata preserved
+  const nextActor = {
+    ...reviewed,
+    sources: [
+      { ...baseSources[0] },
+      { ...baseSources[1] },
+      { ref: 'S99', title: 'Unrelated', publisher: 'X', url: 'https://example.invalid/s99', date: '2025-02-15' },
+    ],
+  };
+  const edited = [{ ...camp, sources: ['S1', 'S2'] }];
+  // First approve with S1 + S2, then reorder S2, S1
+  const twoSrc = approve({ ...baseActor(), campaigns: [{ ...baseActor().campaigns[0], sources: ['S1', 'S2'] }] });
+  const reordered = mergeCampaignEdits(
+    twoSrc.campaigns,
+    [{ ...twoSrc.campaigns[0], sources: ['S2', 'S1'] }],
+    { actorId: twoSrc.id, previousSources: twoSrc.sources, nextSources: nextActor.sources }
+  );
+  assert.equal(reordered[0].evidenceStatus, 'current');
+  assert.equal(reordered[0].customMetadata, 'preserve');
+  assert.equal(isValidEvidenceReview({ ...twoSrc, sources: nextActor.sources }, reordered[0]), true);
+  assert.ok(edited.length === 1);
 });
-test('explicit evidence updates and revalidation manage stale status cleanly',()=>{
- const stale=[{...previous[0],evidenceStatus:'stale'}];
- const kept=mergeCampaignEdits(stale,[{date:'2025',name:'Campaign',summary:'Summary [S1]',sources:['S1']}]);
- assert.equal(kept[0].evidenceStatus,'stale');
- const revalidated=mergeCampaignEdits(stale,[{...stale[0],revalidated:true}]);
- assert.equal(revalidated[0].evidenceStatus,undefined);
- assert.equal(revalidated[0].revalidated,undefined);
- const editedEvidence=mergeCampaignEdits(stale,[{...stale[0],evidence:[{element:'infrastructure',text:'SOHO routers',excerpt:'Compromised routers.',sourceRef:'S1'}]}]);
- assert.equal(editedEvidence[0].evidenceStatus,undefined);
- assert.equal(editedEvidence[0].evidence[0].element,'infrastructure');
- const cleared=mergeCampaignEdits(stale,[{...stale[0],evidence:[]}]);
- assert.equal(cleared[0].evidence,undefined);
- assert.equal(cleared[0].evidenceStatus,undefined);
+
+test('F-01: pure rename preserves history as stale; replacement/new/deleted/reused name never inherits current evidence; duplicates fail', () => {
+  const reviewed = approve(baseActor());
+  const old = reviewed.campaigns[0];
+
+  // Rename via stable campaignId
+  const renamed = mergeCampaignEdits(reviewed.campaigns, [{ ...old, name: 'Campaign Beta' }], { actorId: reviewed.id });
+  assert.equal(renamed[0].campaignId, 'cmp-0001');
+  assert.equal(renamed[0].name, 'Campaign Beta');
+  assert.equal(renamed[0].evidence.length, 2);
+  assert.equal(renamed[0].evidenceStatus, 'stale');
+  assert.equal(renamed[0].evidenceReview, undefined);
+  assert.equal(renamed[0].evidenceHistory.at(-1).event, 'renamed_stale');
+  assert.equal(renamed[0].evidenceHistory.at(-1).previousName, 'Campaign Alpha');
+
+  // Legacy rename without campaignId carrying old evidence also becomes stale
+  const legacyPrev = [{ date: '2025-01', name: 'Old campaign', summary: 'Summary [S1]', sources: ['S1'], evidence: [baseEvidence[0]] }];
+  const legacyRenamed = mergeCampaignEdits(legacyPrev, [{ ...legacyPrev[0], name: 'Different campaign' }], { actorId: 'synthetic-actor' });
+  assert.equal(legacyRenamed[0].evidenceStatus, 'stale');
+
+  // New/replacement campaign reusing a deleted campaign's name never inherits old current evidence
+  const replaced = mergeCampaignEdits(
+    reviewed.campaigns,
+    [{ campaignId: 'cmp-new-0002', isNew: true, date: '2025-04', name: 'Campaign Alpha', summary: 'Replacement [S1]', sources: ['S1'] }],
+    { actorId: reviewed.id }
+  );
+  assert.equal(replaced[0].evidence, undefined);
+  assert.equal(replaced[0].evidenceStatus, undefined);
+  assert.equal(replaced[0].evidenceReview, undefined);
+
+  // Replacement carrying newly supplied evidence starts pending (or stale if copied from removed campaign)
+  const replacedFresh = mergeCampaignEdits(
+    reviewed.campaigns,
+    [{ campaignId: 'cmp-new-0003', isNew: true, date: '2025-04', name: 'Campaign Alpha', summary: 'Fresh [S1]', sources: ['S1'], evidence: [{ element: 'adversary', text: 'New claim', excerpt: 'Fresh excerpt.', sourceRef: 'S1' }] }],
+    { actorId: reviewed.id }
+  );
+  assert.equal(replacedFresh[0].evidenceStatus, 'pending');
+
+  // Duplicate names or IDs reject explicitly
+  assert.throws(() => mergeCampaignEdits(reviewed.campaigns, [old, old]), /unique/i);
+  assert.throws(() => mergeCampaignEdits([old, { ...old, name: 'Other' }], [{ ...old, name: 'X' }]), /ambiguous/i);
+});
+
+test('F-02: date/summary/source-set/source-metadata changes invalidate; adding/editing/deleting/reordering evidence never clears stale', () => {
+  const reviewed = approve(baseActor());
+  const old = reviewed.campaigns[0];
+
+  // Date-only change
+  const dateChanged = mergeCampaignEdits(reviewed.campaigns, [{ ...old, date: '2025-02' }], { actorId: reviewed.id });
+  assert.equal(dateChanged[0].evidenceStatus, 'stale');
+  assert.equal(dateChanged[0].evidenceReview, undefined);
+
+  // Summary-only change
+  const sumChanged = mergeCampaignEdits(reviewed.campaigns, [{ ...old, summary: 'Updated summary [S1]' }], { actorId: reviewed.id });
+  assert.equal(sumChanged[0].evidenceStatus, 'stale');
+
+  // Source-set change
+  const srcSetChanged = mergeCampaignEdits(reviewed.campaigns, [{ ...old, sources: ['S1', 'S2'] }], { actorId: reviewed.id });
+  assert.equal(srcSetChanged[0].evidenceStatus, 'stale');
+
+  // Referenced source substantive metadata change (title changed)
+  const modifiedSources = [{ ...baseSources[0], title: 'Altered Report Title' }, baseSources[1]];
+  const srcMetaChanged = mergeCampaignEdits(
+    reviewed.campaigns,
+    [{ ...old }],
+    { actorId: reviewed.id, previousSources: reviewed.sources, nextSources: modifiedSources }
+  );
+  assert.equal(srcMetaChanged[0].evidenceStatus, 'stale');
+
+  // Date change + adding a new evidence item stays stale (never clears staleness!)
+  const datePlusAdd = mergeCampaignEdits(
+    reviewed.campaigns,
+    [{ ...old, date: '2025-02', evidence: [...old.evidence, { element: 'adversary', text: 'Extra', excerpt: 'Extra excerpt.', sourceRef: 'S1' }] }],
+    { actorId: reviewed.id }
+  );
+  assert.equal(datePlusAdd[0].evidenceStatus, 'stale');
+
+  // Editing, deleting, or reordering evidence while stale keeps stale
+  const stale = dateChanged;
+  const reorderedStale = mergeCampaignEdits(stale, [{ ...stale[0], evidence: [...stale[0].evidence].reverse() }], { actorId: reviewed.id });
+  assert.equal(reorderedStale[0].evidenceStatus, 'stale');
+  const editedStale = mergeCampaignEdits(stale, [{ ...stale[0], evidence: [{ ...stale[0].evidence[0], text: 'Tweaked' }] }], { actorId: reviewed.id });
+  assert.equal(editedStale[0].evidenceStatus, 'stale');
+  const deletedOneStale = mergeCampaignEdits(stale, [{ ...stale[0], evidence: [stale[0].evidence[0]] }], { actorId: reviewed.id });
+  assert.equal(deletedOneStale[0].evidenceStatus, 'stale');
+  assert.equal(deletedOneStale[0].evidence.length, 1);
+
+  // Removing all evidence clears evidence/status/review while retaining history
+  const cleared = mergeCampaignEdits(stale, [{ ...stale[0], evidence: [] }], { actorId: reviewed.id });
+  assert.equal(cleared[0].evidence, undefined);
+  assert.equal(cleared[0].evidenceStatus, undefined);
+  assert.equal(cleared[0].evidenceReview, undefined);
+  assert.equal(cleared[0].evidenceHistory.at(-1).event, 'evidence_removed');
+
+  // Adding/reordering evidence on a previously current campaign transitions to pending (never stays current)
+  const reorderedCurrent = mergeCampaignEdits(reviewed.campaigns, [{ ...old, evidence: [...old.evidence].reverse() }], { actorId: reviewed.id });
+  assert.equal(reorderedCurrent[0].evidenceStatus, 'pending');
+  assert.equal(reorderedCurrent[0].evidenceReview, undefined);
+
+  // Transient revalidated flag is stripped and never clears stale
+  const forgedRevalidated = mergeCampaignEdits(stale, [{ ...stale[0], revalidated: true }], { actorId: reviewed.id });
+  assert.equal(forgedRevalidated[0].evidenceStatus, 'stale');
+  assert.equal(forgedRevalidated[0].revalidated, undefined);
+});
+
+test('explicit version-bound review restores current only on exact saved context/evidence with authorized reviewer and valid sources', () => {
+  const actor = baseActor();
+  const camp = actor.campaigns[0];
+  const ctx = computeCampaignContextVersion(actor.id, camp, actor.sources);
+  const ev = computeCampaignEvidenceVersion(camp.evidence);
+
+  // Missing confirmFullSet fails
+  assert.throws(() => reviewCampaignEvidence(actor, {
+    campaignId: camp.campaignId, expectedContextVersion: ctx, expectedEvidenceVersion: ev,
+    decision: 'approve', confirmFullSet: false, rationale: 'Checked all items carefully.', reviewer: 'analyst-1',
+  }), /complete remaining evidence/i);
+
+  // Missing reviewer fails
+  assert.throws(() => reviewCampaignEvidence(actor, {
+    campaignId: camp.campaignId, expectedContextVersion: ctx, expectedEvidenceVersion: ev,
+    decision: 'approve', confirmFullSet: true, rationale: 'Checked all items carefully.', reviewer: '',
+  }), /reviewer/i);
+
+  // Wrong version token fails with 409
+  assert.throws(() => reviewCampaignEvidence(actor, {
+    campaignId: camp.campaignId, expectedContextVersion: 'ctx-wrong', expectedEvidenceVersion: ev,
+    decision: 'approve', confirmFullSet: true, rationale: 'Checked all items carefully.', reviewer: 'analyst-1',
+  }), err => err.statusCode === 409);
+
+  // Bad source date fails with 400
+  const badSrcActor = structuredClone(actor);
+  badSrcActor.sources[0].date = '2025-02-30';
+  assert.throws(() => reviewCampaignEvidence(badSrcActor, {
+    campaignId: camp.campaignId,
+    expectedContextVersion: computeCampaignContextVersion(badSrcActor.id, badSrcActor.campaigns[0], badSrcActor.sources),
+    expectedEvidenceVersion: ev,
+    decision: 'approve', confirmFullSet: true, rationale: 'Checked all items carefully.', reviewer: 'analyst-1',
+  }), err => err.statusCode === 400);
+
+  // Legitimate approval succeeds and passes isValidEvidenceReview
+  const approved = approve(actor);
+  assert.equal(approved.campaigns[0].evidenceStatus, 'current');
+  assert.equal(isValidEvidenceReview(approved, approved.campaigns[0]), true);
+
+  // Rejection records rejected status
+  const rejected = reviewCampaignEvidence(approved, {
+    campaignId: camp.campaignId,
+    expectedContextVersion: computeCampaignContextVersion(approved.id, approved.campaigns[0], approved.sources),
+    expectedEvidenceVersion: computeCampaignEvidenceVersion(approved.campaigns[0].evidence),
+    decision: 'reject', confirmFullSet: false, rationale: 'Excerpt does not substantiate claimed victim scope.', reviewer: 'analyst-2',
+  });
+  assert.equal(rejected.campaign.evidenceStatus, 'rejected');
+  assert.equal(isValidEvidenceReview({ ...approved, campaigns: rejected.campaigns }, rejected.campaign), false);
 });

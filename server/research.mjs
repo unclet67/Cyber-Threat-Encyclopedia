@@ -1,5 +1,5 @@
 import { researchLimits, researchPeriods, researchBudget } from './research-budget.mjs';
-import { makeResearchRequest, parseResearch } from './research-schema.mjs';
+import { makeResearchRequest, parseResearch, UUID_RE } from './research-schema.mjs';
 
 const json = (value, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
 const publicJob = row => ({ id: row.id, actorId: row.actor_id, baseRevision: row.base_revision, status: row.status, ...(row.result ? JSON.parse(row.result) : {}) });
@@ -26,7 +26,8 @@ export async function handleResearch(request, env, snapshot, fetchApi = fetch) {
     if (request.method === 'GET') {
       const url = new URL(request.url);
       if (url.searchParams.get('budget') === '1') return json({ configured: Boolean(env.OPENAI_API_KEY), budget: await researchBudget(db, userId, env) });
-      const id = url.searchParams.get('job');
+      const rawId = url.searchParams.get('job');
+      const id = rawId ? rawId.toLowerCase() : null;
       const actor = url.searchParams.get('actor');
       if (!id && !actor) return json({ error: 'Choose an actor to research.' }, 400);
       const row = id
@@ -56,12 +57,12 @@ export async function handleResearch(request, env, snapshot, fetchApi = fetch) {
     if (new TextEncoder().encode(text).length > 5000) return json({ error: 'Research focus is too long.' }, 413);
     let body;
     try { body = JSON.parse(text); } catch { return json({ error: 'Invalid research request.' }, 400); }
-    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-    if (!body || typeof body.actorId !== 'string' || typeof body.focus !== 'string' || body.focus.length > 1500 || !uuidRe.test(body.requestId || ''))
+    if (!body || typeof body.actorId !== 'string' || typeof body.focus !== 'string' || body.focus.length > 1500 || !UUID_RE.test(body.requestId || ''))
       return json({ error: 'Choose an actor and a focus of 1,500 characters or fewer.' }, 400);
     if (body.paidResearchApproved !== true) return json({ error: 'Explicitly approve this paid research run before starting.' }, 400);
     if (!env.OPENAI_API_KEY) return json({ error: 'Paid research is not configured.' }, 503);
-    const previous = await db.prepare('SELECT * FROM research_jobs WHERE id = ? AND user_id = ?').bind(body.requestId, userId).first();
+    const requestId = body.requestId.toLowerCase();
+    const previous = await db.prepare('SELECT * FROM research_jobs WHERE id = ? AND user_id = ?').bind(requestId, userId).first();
     if (previous) return json({ job: publicJob(previous) });
     const stored = await db.prepare('SELECT document, revision, deleted FROM profiles WHERE user_id = ? AND actor_id = ?').bind(userId, body.actorId).first();
     const actor = stored ? (stored.deleted ? null : { ...JSON.parse(stored.document), _revision: stored.revision }) : snapshot.actors.find(a => a.id === body.actorId);
@@ -74,18 +75,18 @@ export async function handleResearch(request, env, snapshot, fetchApi = fetch) {
       AND (SELECT COUNT(*) FROM research_jobs WHERE user_id = ? AND created_at >= ?) < ?
       AND (SELECT COUNT(*) FROM research_jobs WHERE created_at >= ?) < ?
       AND (SELECT COUNT(*) FROM research_jobs WHERE created_at >= ?) < ?`)
-      .bind(body.requestId, userId, actor.id, actor._revision || 0, now, userId, now - 15 * 60000, now - 20000, userId,period.day,limits.userDailyLimit,period.day,limits.globalDailyLimit,period.month,limits.monthlyLimit).run();
+      .bind(requestId, userId, actor.id, actor._revision || 0, now, userId, now - 15 * 60000, now - 20000, userId,period.day,limits.userDailyLimit,period.day,limits.globalDailyLimit,period.month,limits.monthlyLimit).run();
     if (!claim.meta.changes) return json({ error: 'Research budget reached, another run is active, or a run just started. Check budget and saved research before retrying.' }, 429);
     try {
-      const response = await api('', { method: 'POST', headers: { 'Idempotency-Key': body.requestId }, body: JSON.stringify(makeResearchRequest(actor, body.focus, env.RESEARCH_MODEL || 'gpt-5.5')) });
+      const response = await api('', { method: 'POST', headers: { 'Idempotency-Key': requestId }, body: JSON.stringify(makeResearchRequest(actor, body.focus, env.RESEARCH_MODEL || 'gpt-5.5')) });
       let status = ['queued', 'in_progress'].includes(response.status) ? response.status : 'completed';
       let result = null;
-      if (status === 'completed') result = JSON.stringify({ draft: parseResearch(response, body.requestId) });
+      if (status === 'completed') result = JSON.stringify({ draft: parseResearch(response, requestId) });
       await db.prepare('UPDATE research_jobs SET response_id = ?, status = ?, result = ? WHERE id = ? AND user_id = ?')
-        .bind(response.id, status, result, body.requestId, userId).run();
-      return json({ job: { id: body.requestId, actorId: actor.id, baseRevision: actor._revision || 0, status, ...(result ? JSON.parse(result) : {}) } }, 202);
+        .bind(response.id, status, result, requestId, userId).run();
+      return json({ job: { id: requestId, actorId: actor.id, baseRevision: actor._revision || 0, status, ...(result ? JSON.parse(result) : {}) } }, 202);
     } catch (error) {
-      await db.prepare("UPDATE research_jobs SET status = 'failed', result = ? WHERE id = ? AND user_id = ?").bind(JSON.stringify({ error: error.message }), body.requestId, userId).run();
+      await db.prepare("UPDATE research_jobs SET status = 'failed', result = ? WHERE id = ? AND user_id = ?").bind(JSON.stringify({ error: error.message }), requestId, userId).run();
       return json({ error: error.message }, 502);
     }
   } catch {

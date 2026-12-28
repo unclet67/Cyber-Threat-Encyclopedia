@@ -1,3 +1,13 @@
+import {
+  canonicalValue,
+  DIAMOND_ELEMENTS,
+  EVIDENCE_STATUSES,
+  isValidEvidenceReview,
+  mergeCampaignEdits,
+  resolveCampaignMatch,
+  reviewCampaignEvidence,
+} from '../lib/campaign-records.mjs';
+
 const json = (data, status = 200) => Response.json(data, {
   status, headers: { 'Cache-Control': 'no-store' },
 });
@@ -16,7 +26,9 @@ const validTactics = new Set([
   'discovery', 'lateral-movement', 'collection', 'command-and-control',
   'exfiltration', 'impact', 'stealth', 'defense-impairment',
 ]);
-const diamondElements = new Set(['adversary', 'capability', 'infrastructure', 'victim']);
+const diamondElements = new Set(DIAMOND_ELEMENTS);
+const evidenceStatuses = new Set(EVIDENCE_STATUSES);
+const campaignIdRe = /^[a-z0-9][a-z0-9_-]{3,79}$/;
 const datePrefixRe = /^((19|20)\d{2})(?:-(\d{2})(?:-(\d{2}))?)?(?:\s*\([^)]+\))?$/;
 const citeRe = /\[(S\d+|R-[0-9a-f]{8}-\d+|MS|M)\]/g;
 
@@ -91,8 +103,14 @@ function validateActorPayload(actor) {
     for (const sr of c.sources)
       if (typeof sr !== 'string' || !refs.has(sr))
         return `Campaign cites unknown source "${sr}".`;
-    if (c.evidenceStatus !== undefined && c.evidenceStatus !== 'stale')
-      return 'Invalid campaign evidenceStatus (expected "stale").';
+    if (c.campaignId !== undefined && (typeof c.campaignId !== 'string' || !campaignIdRe.test(c.campaignId)))
+      return 'Invalid campaignId format.';
+    if (c.evidenceStatus !== undefined && !evidenceStatuses.has(c.evidenceStatus))
+      return 'Invalid campaign evidenceStatus (expected pending, current, stale, or rejected).';
+    if (c.evidenceReview !== undefined && (!c.evidenceReview || typeof c.evidenceReview !== 'object' || Array.isArray(c.evidenceReview)))
+      return 'Invalid campaign evidenceReview metadata.';
+    if (c.evidenceHistory !== undefined && (!Array.isArray(c.evidenceHistory) || c.evidenceHistory.length > 50))
+      return 'Invalid campaign evidenceHistory list (maximum 50 items).';
     if (c.evidence !== undefined) {
       if (!Array.isArray(c.evidence) || c.evidence.length > 40)
         return 'Invalid campaign evidence list (maximum 40 items).';
@@ -108,6 +126,8 @@ function validateActorPayload(actor) {
     if (!refs.has(ref)) return `Profile text cites [${ref}] which is not in sources.`;
   return null;
 }
+
+const sameCanonical = (a, b) => JSON.stringify(canonicalValue(a ?? null)) === JSON.stringify(canonicalValue(b ?? null));
 
 export async function handleProfiles(request, db, snapshot) {
   const userId = request.headers.get('oai-authenticated-user-id');
@@ -136,22 +156,90 @@ export async function handleProfiles(request, db, snapshot) {
     if (new TextEncoder().encode(text).length > 512000) return json({ error: 'Profile is too large (maximum 500 KB).' }, 413);
     let body;
     try { body = JSON.parse(text); } catch { return json({ error: 'Invalid JSON.' }, 400); }
+
+    // Explicit version-bound campaign evidence review transition.
+    if (method === 'PUT' && body?.action === 'review-campaign-evidence') {
+      const id = body.actorId;
+      const expectedRevision = body.expectedRevision;
+      if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,159}$/.test(id) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
+        return json({ error: 'Invalid profile ID or revision.' }, 400);
+      const seedActor = snapshot.actors.find(a => a.id === id) || null;
+      const existing = await db.prepare('SELECT document, revision, deleted FROM profiles WHERE user_id = ? AND actor_id = ?').bind(userId, id).first();
+      if ((!seedActor && !existing) || existing?.deleted) return json({ error: 'Profile not found.' }, 404);
+      if ((existing?.revision ?? 0) !== expectedRevision)
+        return json({ error: 'This profile changed in another tab. Reload before reviewing again.' }, 409);
+      const currentActor = existing ? JSON.parse(existing.document) : structuredClone(seedActor);
+      let reviewed;
+      try {
+        reviewed = reviewCampaignEvidence(currentActor, {
+          campaignId: body.campaignId,
+          campaignName: body.campaignName,
+          expectedContextVersion: body.expectedContextVersion,
+          expectedEvidenceVersion: body.expectedEvidenceVersion,
+          decision: body.decision,
+          confirmFullSet: body.confirmFullSet,
+          rationale: body.rationale,
+          reviewer: userId,
+          now: new Date().toISOString(),
+        });
+      } catch (err) {
+        return json({ error: err.message }, err.statusCode || 400);
+      }
+      const { _revision, ...baseData } = currentActor;
+      const document = { ...baseData, campaigns: reviewed.campaigns, updatedAt: new Date().toISOString(), updatedBy: userId };
+      const revision = expectedRevision + 1;
+      const result = await db.prepare(`INSERT INTO profiles (user_id, actor_id, document, revision, deleted)
+        VALUES (?, ?, ?, ?, 0) ON CONFLICT(user_id, actor_id) DO UPDATE SET
+        document = excluded.document, revision = excluded.revision, deleted = excluded.deleted
+        WHERE profiles.revision = ?`).bind(userId, id, JSON.stringify(document), revision, expectedRevision).run();
+      if (!result.meta.changes) return json({ error: 'This profile changed in another tab. Reload before reviewing again.' }, 409);
+      return json({ actor: { ...document, _revision: revision }, campaign: reviewed.campaign });
+    }
+
     const { actor, expectedRevision } = body;
     const id = method === 'DELETE' ? body.id : actor?.id;
     if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,159}$/.test(id) || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
       return json({ error: 'Invalid profile ID or revision.' }, 400);
-    const seed = snapshot.actors.some(a => a.id === id);
-    const existing = await db.prepare('SELECT revision, deleted FROM profiles WHERE user_id = ? AND actor_id = ?').bind(userId, id).first();
-    if (method === 'POST' && (seed || existing)) return json({ error: 'A profile with this ID already exists.' }, 409);
-    if (method !== 'POST' && (!seed && !existing || existing?.deleted)) return json({ error: 'Profile not found.' }, 404);
+    const seedActor = snapshot.actors.find(a => a.id === id) || null;
+    const existing = await db.prepare('SELECT document, revision, deleted FROM profiles WHERE user_id = ? AND actor_id = ?').bind(userId, id).first();
+    if (method === 'POST' && (seedActor || existing)) return json({ error: 'A profile with this ID already exists.' }, 409);
+    if (method !== 'POST' && ((!seedActor && !existing) || existing?.deleted)) return json({ error: 'Profile not found.' }, 404);
     if ((existing?.revision ?? 0) !== expectedRevision)
       return json({ error: 'This profile changed in another tab. Reload before editing again.' }, 409);
     let document = null;
     if (method !== 'DELETE') {
       const validationError = validateActorPayload(actor);
       if (validationError) return json({ error: validationError }, 400);
+      const previousActor = method === 'PUT' ? (existing ? JSON.parse(existing.document) : seedActor) : null;
+      let matchPairs;
+      let mergedCampaigns;
+      try {
+        matchPairs = resolveCampaignMatch(previousActor?.campaigns || [], actor.campaigns).pairs;
+        mergedCampaigns = mergeCampaignEdits(previousActor?.campaigns || [], actor.campaigns, {
+          actorId: id,
+          previousSources: previousActor?.sources || [],
+          nextSources: actor.sources,
+          now: new Date().toISOString(),
+        });
+      } catch (err) {
+        return json({ error: err.message }, 400);
+      }
+      // Reject direct attempts to forge current status or tampered review records during a normal save.
+      for (let i = 0; i < matchPairs.length; i++) {
+        const submitted = matchPairs[i].submitted;
+        const old = matchPairs[i].previous;
+        const merged = mergedCampaigns[i];
+        const priorValidCurrent = Boolean(old && isValidEvidenceReview(previousActor, old));
+        const reviewTampered = submitted.evidenceReview !== undefined && !sameCanonical(submitted.evidenceReview, old?.evidenceReview);
+        if (reviewTampered) {
+          return json({ error: 'Campaign evidence review metadata cannot be modified during a profile save. Use explicit evidence review after saving.' }, 400);
+        }
+        if (submitted.evidenceStatus === 'current' && merged.evidenceStatus !== 'current' && !priorValidCurrent) {
+          return json({ error: 'Campaign evidence cannot be marked current during a profile save. Save changes first, then explicitly review the exact saved campaign version.' }, 400);
+        }
+      }
       const { _revision, ...data } = actor;
-      document = { ...data, primaryName: actor.primaryName.trim(), updatedAt: new Date().toISOString(), updatedBy: userId };
+      document = { ...data, campaigns: mergedCampaigns, primaryName: actor.primaryName.trim(), updatedAt: new Date().toISOString(), updatedBy: userId };
     }
     const revision = expectedRevision + 1;
     // Atomic revision check also protects against a concurrent write after the SELECT.

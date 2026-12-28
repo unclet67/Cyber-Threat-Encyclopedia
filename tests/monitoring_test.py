@@ -48,3 +48,90 @@ class MonitoringTests(unittest.TestCase):
   summary=mod.format_summary(1,6,7,[{'feed':'CISA advisories','error':'HTTP 403'}])
   self.assertIn('Unavailable feeds:',summary)
   self.assertIn('CISA advisories: HTTP 403',summary)
+ def test_f05_pre_request_redirect_validation_and_bounds(self):
+  self.assertIsNotNone(mod)
+  from email.message import Message
+  import urllib.request
+
+  def make_opener(responses):
+   requested = []
+   handler = mod.SafeRedirectHandler()
+   class FakeResp:
+    def __init__(self, url, data=b'ok'):
+     self.url = url; self._data = data
+    def read(self, n=-1): return self._data if n < 0 else self._data[:n]
+    def close(self): pass
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+   class FakeOpener:
+    def open(self, req, timeout=None):
+     req.timeout = timeout
+     requested.append(req.full_url)
+     spec = responses[req.full_url]
+     if isinstance(spec, tuple) and spec[0] == 302:
+      hdrs = Message(); hdrs['location'] = spec[1]
+      return handler.http_error_302(req, FakeResp(req.full_url, b''), 302, 'Found', hdrs)
+     return FakeResp(req.full_url, spec)
+   opener = FakeOpener()
+   handler.parent = opener
+   return opener, requested
+
+  # Disallowed initial URLs never hit transport
+  for bad in [
+   'http://www.microsoft.com/en-us/security/blog/feed/',
+   'https://user:pass@www.microsoft.com/en-us/security/blog/feed/',
+   'https://evil.invalid/feed.xml',
+   'https://raw.githubusercontent.com/other/repo/main/feed.json',
+   'https://raw.githubusercontent.com/cisagov/CSAF/../../other/repo/feed.json',
+  ]:
+   opener, reqs = make_opener({})
+   with self.assertRaises(ValueError):
+    mod.fetch_feed(bad, 4000000, 5, opener=opener)
+   self.assertEqual(reqs, [])
+
+  # Allowed chain including relative redirect succeeds
+  opener, reqs = make_opener({
+   'https://www.cisa.gov/cybersecurity-advisories/all.xml': (302, '/cybersecurity-advisories/alt.xml'),
+   'https://www.cisa.gov/cybersecurity-advisories/alt.xml': (302, 'https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/IT/white/feed.json'),
+   'https://raw.githubusercontent.com/cisagov/CSAF/develop/csaf_files/IT/white/feed.json': b'{"feed":{"entry":[]}}',
+  })
+  data = mod.fetch_feed('https://www.cisa.gov/cybersecurity-advisories/all.xml', 4000000, 5, opener=opener)
+  self.assertEqual(data, b'{"feed":{"entry":[]}}')
+  self.assertEqual(len(reqs), 3)
+
+  # Disallowed 1st-hop redirect is blocked BEFORE outbound request
+  opener, reqs = make_opener({
+   'https://www.cisa.gov/test-fixture': (302, 'https://example.invalid/test-fixture'),
+  })
+  with self.assertRaisesRegex(ValueError, 'Unapproved feed redirect'):
+   mod.fetch_feed('https://www.cisa.gov/test-fixture', 4000000, 5, opener=opener)
+  self.assertEqual(reqs, ['https://www.cisa.gov/test-fixture'])
+
+  # Disallowed 2nd-hop redirect (to creds/traversal/disallowed host) is blocked BEFORE outbound request
+  opener, reqs = make_opener({
+   'https://www.cisa.gov/hop1': (302, 'https://www.microsoft.com/en-us/security/blog/feed/'),
+   'https://www.microsoft.com/en-us/security/blog/feed/': (302, 'https://raw.githubusercontent.com/cisagov/CSAF/develop/../../../evil.json'),
+  })
+  with self.assertRaisesRegex(ValueError, 'Unapproved feed redirect'):
+   mod.fetch_feed('https://www.cisa.gov/hop1', 4000000, 5, opener=opener)
+  self.assertEqual(reqs, ['https://www.cisa.gov/hop1', 'https://www.microsoft.com/en-us/security/blog/feed/'])
+
+  # Redirect loop is bounded and rejected cleanly
+  opener, reqs = make_opener({
+   'https://www.cisa.gov/a': (302, 'https://www.cisa.gov/b'),
+   'https://www.cisa.gov/b': (302, 'https://www.cisa.gov/a'),
+  })
+  with self.assertRaisesRegex(ValueError, 'Redirect limit exceeded'):
+   mod.fetch_feed('https://www.cisa.gov/a', 4000000, 5, opener=opener)
+  self.assertEqual(reqs, ['https://www.cisa.gov/a', 'https://www.cisa.gov/b'])
+
+  # Chain exceeding MAX_REDIRECTS is bounded
+  chain_map = {f'https://www.cisa.gov/h{i}': (302, f'https://www.cisa.gov/h{i+1}') for i in range(8)}
+  opener, reqs = make_opener(chain_map)
+  with self.assertRaisesRegex(ValueError, 'Redirect limit exceeded'):
+   mod.fetch_feed('https://www.cisa.gov/h0', 4000000, 5, opener=opener)
+  self.assertEqual(len(reqs), mod.MAX_REDIRECTS + 1)
+
+  # Sanitized errors stay bounded and never leak query strings/bodies
+  self.assertEqual(mod.sanitize_feed_error(ValueError('Redirect limit exceeded')), 'ValueError: Redirect limit exceeded')
+  self.assertEqual(mod.sanitize_feed_error(ValueError('secret token leak')), 'ValueError')
