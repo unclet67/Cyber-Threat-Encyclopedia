@@ -149,3 +149,39 @@ test('taxonomy findings are reviewable but cannot justify a proposed section', (
   assert.equal(parsed.findings[0].category, 'taxonomy');
   assert.match(parsed.sources[0].accessedAt, /^\d{4}-\d{2}-\d{2}$/);
 });
+
+test('rename preserves prose tokens like R2/R8/R15 and allows refs shared between reporting and taxonomy findings', () => {
+  const result = completion();
+  const part = result.output[1].content[0];
+  const draft = JSON.parse(part.text);
+  draft.sources[0].date = '2025-09-03';
+  draft.summary = 'Targets Windows Server 2012 R2 and logs R8/R15 values [R1].';
+  draft.sections.identification = {
+    summary: 'Observed on Windows Server 2012 R2 [R1].',
+    firstObserved: '',
+    notes: 'Register R8 noted.',
+  };
+  draft.sections.campaigns = [{ date: '2025-09', name: 'Campaign R2', summary: 'Abused Windows Server 2012 R2 [R1].', sources: ['R1'] }];
+  draft.findings = [
+    { category: 'actor-reporting', claim: 'Reported activity on Windows Server 2012 R2 [R1].', confidence: 'moderate', gap: '' },
+    { category: 'taxonomy', claim: 'Also discusses technique label change [R1].', confidence: 'high', gap: '' },
+  ];
+  part.text = JSON.stringify(draft);
+  const parsed = parseResearch(result, jobId);
+  assert.equal(parsed.sources[0].ref, 'R-a1234567-1');
+  assert.ok(parsed.summary.includes('Windows Server 2012 R2'));
+  assert.ok(parsed.summary.includes('R8/R15'));
+  assert.ok(parsed.summary.includes('[R-a1234567-1]'));
+  assert.ok(parsed.sections.identification.summary.includes('Windows Server 2012 R2'));
+  assert.equal(parsed.sections.identification.notes, 'Register R8 noted.');
+  assert.deepEqual(parsed.sections.campaigns[0].sources, ['R-a1234567-1']);
+  assert.equal(parsed.sections.campaigns[0].name, 'Campaign R2');
+  assert.equal(parsed.findings.length, 2);
+});
+
+test('rejects malformed non-UUID requestId values', async () => {
+  const env = { DB: database(), OPENAI_API_KEY: 'test-secret' };
+  const never = () => { throw new Error('Provider must not be called'); };
+  const bad = await handleResearch(request('POST', '', { actorId: 'salt-typhoon', focus: '', requestId: '-'.repeat(36) }), env, snapshot, never);
+  assert.equal(bad.status, 400);
+});

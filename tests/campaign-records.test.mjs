@@ -11,3 +11,17 @@ test('changed campaign content keeps evidence but marks it stale; ambiguous name
  assert.throws(()=>mergeCampaignEdits(previous,[previous[0],previous[0]]),/unique/i);
  assert.throws(()=>mergeCampaignEdits([previous[0],previous[0]],[previous[0]]),/ambiguous/i);
 });
+test('explicit evidence updates and revalidation manage stale status cleanly',()=>{
+ const stale=[{...previous[0],evidenceStatus:'stale'}];
+ const kept=mergeCampaignEdits(stale,[{date:'2025',name:'Campaign',summary:'Summary [S1]',sources:['S1']}]);
+ assert.equal(kept[0].evidenceStatus,'stale');
+ const revalidated=mergeCampaignEdits(stale,[{...stale[0],revalidated:true}]);
+ assert.equal(revalidated[0].evidenceStatus,undefined);
+ assert.equal(revalidated[0].revalidated,undefined);
+ const editedEvidence=mergeCampaignEdits(stale,[{...stale[0],evidence:[{element:'infrastructure',text:'SOHO routers',excerpt:'Compromised routers.',sourceRef:'S1'}]}]);
+ assert.equal(editedEvidence[0].evidenceStatus,undefined);
+ assert.equal(editedEvidence[0].evidence[0].element,'infrastructure');
+ const cleared=mergeCampaignEdits(stale,[{...stale[0],evidence:[]}]);
+ assert.equal(cleared[0].evidence,undefined);
+ assert.equal(cleared[0].evidenceStatus,undefined);
+});

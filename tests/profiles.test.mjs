@@ -73,5 +73,41 @@ test('validates records and fails closed when database is unavailable', async ()
     ], objectives: '', identification: { summary: '', firstObserved: '', notes: '' }, attribution: { sponsor: '', confidence: '', basis: '' }, targeting: { sectors: [], regions: [], notes: '' }, capabilities: { summary: '', software: [] }, campaigns: [], diamond: { adversary: '', capability: '', infrastructure: '', victim: '' }, gaps: [], implications: { jipoe: '', jcc2: '' } },
     expectedRevision: 0,
   }), db, seed)).status, 400);
+  assert.equal((await handleProfiles(request('PUT', {
+    actor: { ...actor, aliases: [{ name: 'BadAlias' }] }, expectedRevision: 0,
+  }), db, seed)).status, 400);
+  assert.equal((await handleProfiles(request('PUT', {
+    actor: { ...actor, attack: [{ id: 'T1059', name: 'Command', source: 'MITRE', tactics: ['not-a-tactic'] }] }, expectedRevision: 0,
+  }), db, seed)).status, 400);
+  assert.equal((await handleProfiles(request('PUT', {
+    actor: { ...actor, attack: [{ id: 'T1059', name: 'Command', source: '', tactics: ['stealth'] }] }, expectedRevision: 0,
+  }), db, seed)).status, 400);
+  assert.equal((await handleProfiles(request('PUT', {
+    actor: { ...actor, capabilities: { summary: '', software: [{ id: 'BAD', name: 'Tool', type: 'tool' }] } }, expectedRevision: 0,
+  }), db, seed)).status, 400);
+  assert.equal((await handleProfiles(request('PUT', {
+    actor: { ...actor, sources: [...actor.sources, { ref: 'S99', title: 'Cred URL', publisher: 'Pub', date: '2025-01-01', url: 'https://user:pass@ok.test' }] }, expectedRevision: 0,
+  }), db, seed)).status, 400);
+  const validCampActor = {
+    ...actor,
+    sources: [{ ref: 'S1', title: 'Report | Part 2', publisher: 'Pub', date: '2025-01-01', url: 'https://ok.test/r1' }],
+    objectives: 'Obj [S1]',
+    identification: { summary: 'Sum [S1]', firstObserved: '2024', notes: '' },
+    attribution: { sponsor: '', confidence: '', basis: '' },
+    targeting: { sectors: [], regions: [], notes: '' },
+    capabilities: { summary: '', software: [] },
+    attack: [{ id: 'T1070', name: 'Indicator Removal', source: 'MITRE', tactics: ['stealth', 'defense-impairment'] }],
+    diamond: { adversary: '', capability: '', infrastructure: '', victim: '' },
+    gaps: [],
+    implications: { jipoe: '', jcc2: '' },
+    campaigns: [{ date: '2025-01', name: 'Camp', summary: 'Text [S1]', sources: ['S1'], evidence: [{ element: 'victim', text: 'Telecom sector', excerpt: 'Targeted telecoms.', sourceRef: 'S1' }] }],
+  };
+  assert.equal((await handleProfiles(request('PUT', {
+    actor: { ...validCampActor, campaigns: [{ ...validCampActor.campaigns[0], evidence: [{ element: 'invalid', text: 'x', excerpt: 'y', sourceRef: 'S1' }] }] }, expectedRevision: 0,
+  }), db, seed)).status, 400);
+  assert.equal((await handleProfiles(request('PUT', {
+    actor: { ...validCampActor, campaigns: [{ ...validCampActor.campaigns[0], evidence: [{ element: 'victim', text: 'x', excerpt: 'y', sourceRef: 'S2' }] }] }, expectedRevision: 0,
+  }), db, seed)).status, 400);
+  assert.equal((await handleProfiles(request('PUT', { actor: validCampActor, expectedRevision: 0 }), db, seed)).status, 200);
   assert.equal((await handleProfiles(request(), null, seed)).status, 503);
 });

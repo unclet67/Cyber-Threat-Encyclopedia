@@ -179,10 +179,33 @@ def check_actor(a, seen, all_ids):
         c_srcs = c.get("sources")
         if not isinstance(c_srcs, list):
             error(cw, "'sources' must be a list")
+            c_src_set = set()
         else:
             for sr in c_srcs:
                 if not isinstance(sr, str) or sr not in ref_set:
                     error(cw, f"cites source '{sr}' which is not in sources")
+            c_src_set = {sr for sr in c_srcs if isinstance(sr, str)}
+        if "evidenceStatus" in c and c["evidenceStatus"] != "stale":
+            error(cw, f"invalid evidenceStatus '{c['evidenceStatus']}' (expected 'stale')")
+        if "evidence" in c:
+            ev_list = c["evidence"]
+            if not isinstance(ev_list, list) or len(ev_list) > 40:
+                error(cw, "'evidence' must be a list with at most 40 entries")
+            else:
+                for ei, ev in enumerate(ev_list):
+                    ew = f"{cw} evidence #{ei + 1}"
+                    if not isinstance(ev, dict):
+                        error(ew, "is not an object")
+                        continue
+                    if ev.get("element") not in {"adversary", "capability", "infrastructure", "victim"}:
+                        error(ew, f"invalid element '{ev.get('element')}'")
+                    if not isinstance(ev.get("text"), str) or not ev["text"].strip():
+                        error(ew, "missing non-empty text")
+                    if not isinstance(ev.get("excerpt"), str) or not ev["excerpt"].strip():
+                        error(ew, "missing non-empty excerpt")
+                    sr = ev.get("sourceRef")
+                    if not isinstance(sr, str) or sr not in c_src_set or sr not in ref_set:
+                        error(ew, f"sourceRef '{sr}' must be listed in campaign sources and actor sources")
 
     body = json.dumps({k: v for k, v in a.items() if k not in ("sources", "provenance")})
     for ref in sorted(set(CITE_RE.findall(body)) - ref_set):

@@ -9,11 +9,31 @@ import os
 from pathlib import Path
 import re
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-ALLOWED_HOSTS = {'www.cisa.gov','www.microsoft.com','cloud.google.com','blog.talosintelligence.com','www.ncsc.gov.uk','api.github.com'}
+ALLOWED_HOSTS = {
+    'www.cisa.gov',
+    'www.microsoft.com',
+    'cloud.google.com',
+    'cloudblog.withgoogle.com',
+    'blog.talosintelligence.com',
+    'www.ncsc.gov.uk',
+    'api.github.com',
+    'raw.githubusercontent.com',
+}
+MAX_FEED_BYTES = 4000000
+SAFE_VALUE_ERRORS = {
+    'Feed exceeds 4 MB ceiling',
+    'Response is HTML, not an RSS or Atom feed',
+    'Unsupported XML entities',
+    'Response is not an RSS or Atom feed',
+    'Response is not a ROLIE JSON feed',
+    'Unapproved feed host',
+    'Unapproved feed redirect',
+}
 
 def clean(value):
     return re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', html.unescape(value or ''))).strip()[:20000]
@@ -25,11 +45,83 @@ def safe_url(value):
     except ValueError:
         return False
 
+def allowed_feed_url(url):
+    try:
+        u=urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if u.scheme != 'https' or u.hostname not in ALLOWED_HOSTS:
+        return False
+    if u.hostname == 'raw.githubusercontent.com' and not u.path.startswith('/cisagov/CSAF/'):
+        return False
+    return True
+
+def sanitize_feed_error(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return f'HTTP {error.code}'
+    if isinstance(error, urllib.error.URLError):
+        return 'URLError'
+    if isinstance(error, TimeoutError):
+        return 'TimeoutError'
+    if isinstance(error, ValueError):
+        msg = str(error)
+        if msg in SAFE_VALUE_ERRORS:
+            return f'ValueError: {msg}'
+        return 'ValueError'
+    return type(error).__name__
+
+def format_summary(candidates_count, successful, total, errors):
+    lines = [
+        '## Weekly actor monitoring',
+        '',
+        f'{candidates_count} review candidates; {successful}/{total} feeds checked. Paid API calls: 0. Profile writes: 0.',
+    ]
+    if errors:
+        lines.append('')
+        lines.append('Unavailable feeds:')
+        for row in errors:
+            lines.append(f"- {row['feed']}: {row['error']}")
+    lines.extend([
+        '',
+        'Download the review-candidates artifact. Verify sources and approve changes manually.',
+        '',
+    ])
+    return '\n'.join(lines)
+
 def parse_feed(raw, kind):
-    if len(raw)>2000000:
-        raise ValueError('Feed exceeds 2 MB ceiling')
+    if len(raw)>MAX_FEED_BYTES:
+        raise ValueError('Feed exceeds 4 MB ceiling')
     if kind=='github-releases':
         return [{'title':clean(x.get('name') or x.get('tag_name')), 'summary':clean(x.get('body')), 'url':x.get('html_url',''), 'published':x.get('published_at',''), 'category':'taxonomy'} for x in json.loads(raw)[:100] if not x.get('draft') and not x.get('prerelease')]
+    if kind=='rolie-json':
+        data=json.loads(raw)
+        entries=data.get('feed',{}).get('entry') if isinstance(data,dict) and isinstance(data.get('feed'),dict) else None
+        if not isinstance(entries,list):
+            raise ValueError('Response is not a ROLIE JSON feed')
+        result=[]
+        for entry in entries[:500]:
+            if not isinstance(entry,dict): continue
+            summary_raw=entry.get('summary','')
+            summary_text=summary_raw.get('content','') if isinstance(summary_raw,dict) else (summary_raw if isinstance(summary_raw,str) else '')
+            link=''
+            for candidate in (entry.get('link') if isinstance(entry.get('link'),list) else []):
+                if not isinstance(candidate,dict): continue
+                href=candidate.get('href','')
+                rel=candidate.get('rel','')
+                if rel=='alternate' and isinstance(href,str) and href:
+                    link=href; break
+                if rel=='self' and not link and isinstance(href,str) and href:
+                    link=href
+            result.append({
+                'title':clean(entry.get('title','') if isinstance(entry.get('title'),str) else ''),
+                'summary':clean(summary_text),
+                'url':link.strip(),
+                'published':entry.get('published') or entry.get('updated') or '',
+                'category':'actor-reporting',
+            })
+        return result
+    if raw.lstrip()[:20].lower().startswith((b'<!doctype html', b'<html')):
+        raise ValueError('Response is HTML, not an RSS or Atom feed')
     if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():
         raise ValueError('Unsupported XML entities')
     root=ET.fromstring(raw)
@@ -57,8 +149,9 @@ def published_date(value):
         except (TypeError,ValueError,OverflowError):return None
     return value.replace(tzinfo=value.tzinfo or dt.timezone.utc).astimezone(dt.timezone.utc)
 
-def review_candidates(items, actors, seen, now, days, publisher):
+def review_candidates(items, actors, seen, now, days, publisher, excluded_aliases=None):
     seen=dict(seen);out=[]
+    excluded={a.strip().lower() for a in (excluded_aliases or []) if isinstance(a,str) and a.strip()}
     for item in items:
         if not safe_url(item.get('url','')):continue
         published=published_date(item.get('published',''))
@@ -66,7 +159,9 @@ def review_candidates(items, actors, seen, now, days, publisher):
         text=clean(item.get('title','')+' '+item.get('summary',''))
         matches={}
         for actor in actors:
-            names=[actor.get('primaryName',''),actor.get('msName','')]+[a.get('name','') for a in actor.get('aliases',[]) if isinstance(a,dict)]
+            primary_names=[actor.get('primaryName',''),actor.get('msName','')]
+            alias_names=[a.get('name','') for a in actor.get('aliases',[]) if isinstance(a,dict) and a.get('name','').strip().lower() not in excluded]
+            names=primary_names+alias_names
             found=sorted({n for n in names if len(n.strip())>=4 and re.search(r'(?<!\w)'+re.escape(n.strip())+r'(?!\w)',text,re.I)})
             if found:matches[actor['id']]=found
         if not matches and item.get('category')!='taxonomy':continue
@@ -90,23 +185,28 @@ def main():
     try:seen=json.loads(state.read_text())
     except (FileNotFoundError,json.JSONDecodeError):seen={}
     now=dt.datetime.now(dt.timezone.utc);candidates=[];errors=[];successful=0
-    for feed in config['feeds'][:8]:
+    excluded_aliases=config.get('excludedAliases',[])
+    feeds=config['feeds'][:8]
+    for feed in feeds:
         try:
-            if urllib.parse.urlsplit(feed['url']).hostname not in ALLOWED_HOSTS:raise ValueError('Unapproved feed host')
+            if not allowed_feed_url(feed['url']):raise ValueError('Unapproved feed host')
             request=urllib.request.Request(feed['url'],headers={'User-Agent':'Cyber-Threat-Encyclopedia-Monitor/1.0','Accept':'application/rss+xml, application/atom+xml, application/json, application/xml, text/xml'})
             with urllib.request.urlopen(request,timeout=min(config['requestTimeoutSeconds'],20)) as response:
-                if urllib.parse.urlsplit(response.url).hostname not in ALLOWED_HOSTS:raise ValueError('Unapproved feed redirect')
-                raw=response.read(min(config['maxFeedBytes'],2000000)+1)
+                if not allowed_feed_url(response.url):raise ValueError('Unapproved feed redirect')
+                raw=response.read(min(config['maxFeedBytes'],MAX_FEED_BYTES)+1)
             items=parse_feed(raw,feed['format'])
-            found,seen=review_candidates(items,actors,seen,now,min(config['lookbackDays'],14),feed['name'])
+            found,seen=review_candidates(items,actors,seen,now,min(config['lookbackDays'],14),feed['name'],excluded_aliases=excluded_aliases)
             candidates.extend(found);successful+=1
         except Exception as error:
-            errors.append({'feed':feed['name'],'error':type(error).__name__+': '+str(error)[:200]})
-    result={'generatedAt':now.isoformat(),'status':'Ready for Review','profileUpdatesApplied':False,'paidAPICalls':0,'actorsMonitored':config['actorIds'],'successfulFeeds':successful,'feedCount':len(config['feeds'][:8]),'coverage':'partial' if errors else 'configured feeds checked','limitations':['Feed screening is not exhaustive web research.','Private Site watchlists are not sent to GitHub; shared config/monitoring.json controls this scan.'],'feedErrors':errors,'candidates':candidates}
+            reason=sanitize_feed_error(error)
+            errors.append({'feed':feed['name'],'error':reason})
+            if os.environ.get('GITHUB_ACTIONS')=='true':
+                print(f"::warning title=Monitoring feed unavailable::{feed['name']}: {reason}")
+    result={'generatedAt':now.isoformat(),'status':'Ready for Review','profileUpdatesApplied':False,'paidAPICalls':0,'actorsMonitored':config['actorIds'],'successfulFeeds':successful,'feedCount':len(feeds),'coverage':'partial' if errors else 'configured feeds checked','limitations':['Feed screening is not exhaustive web research.','Private Site watchlists are not sent to GitHub; shared config/monitoring.json controls this scan.'],'feedErrors':errors,'candidates':candidates}
     (output/'review-candidates.json').write_text(json.dumps(result,indent=2))
     state.write_text(json.dumps(seen))
-    # Feed text is untrusted. Only write fixed labels/counts to the Actions-rendered summary.
-    summary=f'## Weekly actor monitoring\n\n{len(candidates)} review candidates; {successful}/{len(config["feeds"][:8])} feeds checked. Paid API calls: 0. Profile writes: 0.\n\nDownload the review-candidates artifact. Verify sources and approve changes manually.\n'
+    # Feed text is untrusted. Only write fixed labels, counts, configured feed names, and sanitized error codes.
+    summary=format_summary(len(candidates),successful,len(feeds),errors)
     (output/'summary.md').write_text(summary)
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write(summary)

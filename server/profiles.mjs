@@ -10,8 +10,25 @@ const sectionKeys = {
   diamond: ['adversary', 'capability', 'infrastructure', 'victim'],
   implications: ['jipoe', 'jcc2'],
 };
+const validTactics = new Set([
+  'reconnaissance', 'resource-development', 'initial-access', 'execution',
+  'persistence', 'privilege-escalation', 'defense-evasion', 'credential-access',
+  'discovery', 'lateral-movement', 'collection', 'command-and-control',
+  'exfiltration', 'impact', 'stealth', 'defense-impairment',
+]);
+const diamondElements = new Set(['adversary', 'capability', 'infrastructure', 'victim']);
 const datePrefixRe = /^((19|20)\d{2})(?:-(\d{2})(?:-(\d{2}))?)?(?:\s*\([^)]+\))?$/;
 const citeRe = /\[(S\d+|R-[0-9a-f]{8}-\d+|MS|M)\]/g;
+
+function validSourceUrl(val) {
+  if (typeof val !== 'string') return false;
+  try {
+    const u = new URL(val.trim());
+    return (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password;
+  } catch {
+    return false;
+  }
+}
 
 function validSourceDate(val) {
   if (typeof val !== 'string') return false;
@@ -47,16 +64,19 @@ function validateActorPayload(actor) {
     return 'Invalid targeting sectors or regions.';
   if (!Array.isArray(actor.capabilities.software))
     return 'Invalid capabilities.software field.';
+  for (const sw of actor.capabilities.software)
+    if (!sw || typeof sw !== 'object' || typeof sw.id !== 'string' || (sw.id.trim() && !/^S\d{4}$/.test(sw.id.trim())) || typeof sw.name !== 'string' || !sw.name.trim() || typeof sw.type !== 'string' || !sw.type.trim())
+      return 'Each software item requires an optional S#### ID, non-empty name, and non-empty type.';
   for (const al of actor.aliases)
-    if (!al || typeof al !== 'object' || typeof al.name !== 'string' || !al.name.trim())
-      return 'Each alias requires a non-empty name.';
+    if (!al || typeof al !== 'object' || typeof al.name !== 'string' || !al.name.trim() || typeof al.vendor !== 'string')
+      return 'Each alias requires a non-empty name and vendor string.';
   for (const t of actor.attack)
-    if (!t || typeof t !== 'object' || typeof t.id !== 'string' || !/^T\d{4}(\.\d{3})?$/.test(t.id) || typeof t.name !== 'string' || !t.name.trim())
-      return 'Each ATT&CK technique requires a valid T#### ID and name.';
+    if (!t || typeof t !== 'object' || typeof t.id !== 'string' || !/^T\d{4}(\.\d{3})?$/.test(t.id) || typeof t.name !== 'string' || !t.name.trim() || typeof t.source !== 'string' || !t.source.trim() || !Array.isArray(t.tactics) || t.tactics.some(tc => !validTactics.has(tc)))
+      return 'Each ATT&CK technique requires a valid T#### ID, name, source, and valid tactics.';
   const refs = new Set();
   for (const s of actor.sources) {
-    if (!s || typeof s !== 'object' || typeof s.url !== 'string' || !/^https?:\/\//i.test(s.url.trim()))
-      return 'Each source requires a valid http(s) URL.';
+    if (!s || typeof s !== 'object' || !validSourceUrl(s.url))
+      return 'Each source requires a valid http(s) URL without embedded credentials.';
     if (!validSourceDate(s.date ?? ''))
       return `Invalid source date "${s.date}". Use YYYY-MM-DD, YYYY-MM, or YYYY.`;
     const ref = typeof s.ref === 'string' ? s.ref.trim() : '';
@@ -71,6 +91,16 @@ function validateActorPayload(actor) {
     for (const sr of c.sources)
       if (typeof sr !== 'string' || !refs.has(sr))
         return `Campaign cites unknown source "${sr}".`;
+    if (c.evidenceStatus !== undefined && c.evidenceStatus !== 'stale')
+      return 'Invalid campaign evidenceStatus (expected "stale").';
+    if (c.evidence !== undefined) {
+      if (!Array.isArray(c.evidence) || c.evidence.length > 40)
+        return 'Invalid campaign evidence list (maximum 40 items).';
+      for (const e of c.evidence) {
+        if (!e || typeof e !== 'object' || !diamondElements.has(e.element) || typeof e.text !== 'string' || !e.text.trim() || typeof e.excerpt !== 'string' || !e.excerpt.trim() || typeof e.sourceRef !== 'string' || !c.sources.includes(e.sourceRef) || !refs.has(e.sourceRef))
+          return 'Each campaign evidence entry requires a Diamond element, non-empty text, non-empty excerpt, and a sourceRef listed on that campaign.';
+      }
+    }
   }
   const { sources, provenance, _revision, ...rest } = actor;
   const cited = [...JSON.stringify(rest).matchAll(citeRe)].map(m => m[1]);

@@ -53,10 +53,11 @@ export async function handleResearch(request, env, snapshot, fetchApi = fetch) {
     if (request.headers.get('origin') !== new URL(request.url).origin) return json({ error: 'Start research from this Site.' }, 403);
     if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: 'Expected a research request.' }, 415);
     const text = await request.text();
-    if (text.length > 5000) return json({ error: 'Research focus is too long.' }, 413);
+    if (new TextEncoder().encode(text).length > 5000) return json({ error: 'Research focus is too long.' }, 413);
     let body;
     try { body = JSON.parse(text); } catch { return json({ error: 'Invalid research request.' }, 400); }
-    if (!body || typeof body.actorId !== 'string' || typeof body.focus !== 'string' || body.focus.length > 1500 || !/^[0-9a-f-]{36}$/.test(body.requestId || ''))
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+    if (!body || typeof body.actorId !== 'string' || typeof body.focus !== 'string' || body.focus.length > 1500 || !uuidRe.test(body.requestId || ''))
       return json({ error: 'Choose an actor and a focus of 1,500 characters or fewer.' }, 400);
     if (body.paidResearchApproved !== true) return json({ error: 'Explicitly approve this paid research run before starting.' }, 400);
     if (!env.OPENAI_API_KEY) return json({ error: 'Paid research is not configured.' }, 503);

@@ -101,13 +101,19 @@ export function parseResearch(response, jobId) {
   };
   if (draft.findings?.some(finding => !hasValidRefs(finding.claim)))
     throw new Error('A review finding lacks valid research citations.');
-  const taxonomyRefs = new Set(draft.findings?.filter(f => f.category !== 'actor-reporting')
+  const actorReportingRefs = new Set(draft.findings?.filter(f => f.category === 'actor-reporting')
     .flatMap(f => [...f.claim.matchAll(/\[(R\d+)\]/g)].map(match => match[1])));
+  const nonReportingOnlyRefs = new Set(draft.findings?.filter(f => f.category !== 'actor-reporting')
+    .flatMap(f => [...f.claim.matchAll(/\[(R\d+)\]/g)].map(match => match[1]))
+    .filter(ref => !actorReportingRefs.has(ref)));
   for (const [key, section] of Object.entries(draft.sections)) {
     if (section === null) continue;
     const serialized = JSON.stringify(section);
     const cited = [...serialized.matchAll(/\[(R\d+)\]/g)].map(m => m[1]);
-    if ([...taxonomyRefs].some(ref => serialized.includes('[' + ref + ']') || serialized.includes(JSON.stringify(ref))))
+    const campaignRefs = key === 'campaigns' && Array.isArray(section)
+      ? section.flatMap(c => (c.sources || []).map(r => r.replace(/^\[|\]$/g, '')))
+      : [];
+    if ([...cited, ...campaignRefs].some(ref => nonReportingOnlyRefs.has(ref)))
       throw new Error('Taxonomy and unresolved findings must stay in review notes.');
     if (draft.findings && !cited.some(ref => draft.sources.some(source => source.ref === ref && source.date)))
       throw new Error('A proposed profile section requires a dated source.');
@@ -126,12 +132,21 @@ export function parseResearch(response, jobId) {
     }
   }
   const prefix = `R-${jobId.slice(0,8)}-`;
+  const renameRef = value => /^R\d+$/.test(value) && refs.has(value) ? `${prefix}${value.slice(1)}` : value;
   const rename = value => {
-    if (typeof value === 'string') return value.replace(/\bR(\d+)\b/g, (_, n) => `${prefix}${n}`);
+    if (typeof value === 'string') return value.replace(/\[(R\d+)\]/g, (full, ref) => refs.has(ref) ? `[${prefix}${ref.slice(1)}]` : full);
     if (Array.isArray(value)) return value.map(rename);
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k,v]) => [k, k === 'url' ? v : rename(v)]));
     return value;
   };
-  return rename(draft);
+  const renamed = rename(draft);
+  renamed.sources = renamed.sources.map(source => ({ ...source, ref: renameRef(source.ref) }));
+  if (Array.isArray(renamed.sections?.campaigns)) {
+    renamed.sections.campaigns = renamed.sections.campaigns.map(campaign => ({
+      ...campaign,
+      sources: campaign.sources.map(ref => renameRef(ref.replace(/^\[|\]$/g, ''))),
+    }));
+  }
+  return renamed;
 }
 
