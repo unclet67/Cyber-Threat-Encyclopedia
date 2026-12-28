@@ -234,7 +234,7 @@ import { campaignTimeline } from "./lib/campaign-timeline.mjs";
 import { compareActors } from "./lib/actor-comparison.mjs";
 import { analyzeIntelligenceGaps } from "./lib/intelligence-gaps.mjs";
 import { createCampaignAssessmentDraft } from "./lib/campaign-assessment.mjs";
-import { intelligenceSources, MONITOR_ACTIONS, monitorReview, intelligenceChanges, stageIntelligence } from "./lib/intelligence-update.mjs";
+import { intelligenceSources, MONITOR_ACTIONS, monitorReview, intelligenceChanges, stageIntelligence, findCitationConflicts } from "./lib/intelligence-update.mjs";
 (() => {
 "use strict";
 const COUNTRIES = {CN:"China", RU:"Russia", IR:"Iran", KP:"North Korea", FIN:"Financially motivated", DEV:"Groups in development", PSOA:"Private-sector offensive actors", OTH:"Other nations & networks"};
@@ -272,7 +272,7 @@ function toast(t){ const el=$("#toast"); el.textContent=t; el.hidden=false; clea
 
 /* ---------- completeness ---------- */
 const DATE_RE = /^((19|20)\d{2})(?:-(\d{2})(?:-(\d{2}))?)?(?:\s*\([^)]+\))?$/;
-const CITE_RE = /\[(S\d+|R-[0-9a-f]{8}-\d+|MS|M)\]/g;
+const CITE_RE = /\[(S\d+|R-(?:[0-9a-f]{8}|[0-9a-f]{32})-\d+|MS|M)\]/g;
 function validDate(v){
   const m = DATE_RE.exec(s(v));
   if (!m) return false;
@@ -719,7 +719,9 @@ function renderEdit(){
       h("div",{class:"grid2"},
         EField("Publisher", item.publisher, v=>item.publisher=v, {placeholder:"e.g. CISA"}),
         EField("Title (pipes allowed)", item.title, v=>item.title=v, {placeholder:"Exact report title"})),
-      EField("URL", item.url, v=>item.url=v, {placeholder:"https://..."})),
+      h("div",{class:"grid2"},
+        EField("URL", item.url, v=>item.url=v, {placeholder:"https://..."}),
+        EField("Locator (optional)", item.locator||"", v=>item.locator=v, {placeholder:"e.g. p. 4, Section 2"}))),
     ()=>({ref:"",date:"",publisher:"",title:"",url:""}));
 
   const fs=(title,...kids)=>h("fieldset",{class:"fs"},h("legend",{},title),...kids);
@@ -779,7 +781,11 @@ async function save(msg){
       msg.className="msg err"; msg.textContent=`Invalid ATT&CK technique "${t.id||t.name||"(unnamed)"}". Require T####[.###] ID, name, source, and valid tactics.`; return;
     }
   }
-  const srcs = draft.sources.map(x=>({...x, ref:s(x.ref), date:s(x.date), publisher:s(x.publisher), title:s(x.title), url:s(x.url)})).filter(x=>x.url||x.title||x.ref||x.publisher||x.date);
+  const srcs = draft.sources.map(x=>{
+    const next={...x, ref:s(x.ref), date:s(x.date), publisher:s(x.publisher), title:s(x.title), url:s(x.url)};
+    if (x.locator !== undefined) { const loc=s(x.locator); if (loc) next.locator=loc; else delete next.locator; }
+    return next;
+  }).filter(x=>x.url||x.title||x.ref||x.publisher||x.date);
   const refs=new Set();
   for (const src of srcs){
     if (!validEditorUrl(src.url)){ msg.className="msg err"; msg.textContent=`Source ${src.ref||src.title||"(unnamed)"} requires an http(s) URL without embedded credentials.`; return; }
@@ -976,34 +982,45 @@ function renderResearch(){
       h("p",{role:"status","aria-live":"polite"},current.loading?"Loading research…":researchActive(job)?"Research run in progress.":draft?"Research draft ready for review.":""),
       current.error||job?.error?h("div",{class:"rr-box",role:"alert"},current.error||job.error):null):null));
   if(!draft)return;
-  const sources=[...arr(a.sources),...draft.sources];
-  const panel=h("div",{class:"form"},h("h3",{},"Review suggested changes"),h("p",{},...researchCited(draft.summary,sources)));
+  const conflicts=findCitationConflicts(a,draft);
+  const hasTypedBindings=Array.isArray(draft.findings)&&Array.isArray(draft.sectionBindings);
+  const currentSources=arr(a.sources);
+  const proposedSources=arr(draft.sources);
+  if(conflicts.length){
+    app.append(h("div",{class:"form"},
+      h("h3",{},"Review blocked — citation conflict"),
+      h("div",{class:"rr-box",role:"alert"},
+        `Research draft citation reference(s) conflict with existing actor sources (${conflicts.map(c=>c.ref).join(", ")}). Review display and staging are blocked so an existing URL can never be shown for a new claim. Start a fresh research draft.`),
+      h("ul",{class:"tight"},conflicts.map(c=>h("li",{},`${c.ref}: ${c.reason}`)))));
+    return;
+  }
+  const panel=h("div",{class:"form"},h("h3",{},"Review suggested changes"),h("p",{},...researchCited(draft.summary,proposedSources)));
   for(const [category,label] of [["actor-reporting","Reported activity"],["taxonomy","ATT&CK taxonomy"],["uncertain","Unresolved findings"]]){
     const findings=arr(draft.findings).filter(f=>f.category===category);
     if(findings.length) panel.append(h("section",{class:"fs"},h("h4",{},label),h("ul",{class:"tight"},findings.map(f=>
-      h("li",{},...researchCited(f.claim,sources),h("p",{class:"note"},"Confidence "+f.confidence+" · Gap "+(f.gap||"unspecified")))))));
+      h("li",{},...researchCited(f.claim,proposedSources),h("p",{class:"note"},"Confidence "+f.confidence+" · Gap "+(f.gap||"unspecified")))))));
   }
-  if(draft.cautions.length) panel.append(h("div",{class:"rr-box"},h("strong",{},"Research cautions"),h("ul",{},draft.cautions.map(t=>h("li",{},...researchCited(t,sources))))));
+  if(draft.cautions.length) panel.append(h("div",{class:"rr-box"},h("strong",{},"Research cautions"),h("ul",{},draft.cautions.map(t=>h("li",{},...researchCited(t,proposedSources))))));
   const available=intelligenceChanges(a,draft), stale=a._revision!==job.baseRevision;
   const suggestions=SECTIONS.filter(([key])=>available.includes(key));
-  if(!draft.findings)panel.append(h("p",{class:"note"},"This earlier draft predates reporting and taxonomy labels. Review the evidence or generate a fresh draft before applying."));
+  if(!hasTypedBindings)panel.append(h("p",{class:"note",role:"alert"},"This earlier draft predates typed findings and sectionBindings. Generate a fresh draft before applying."));
   if(stale)panel.append(h("p",{role:"alert"},"The profile revision changed. Start fresh research to apply changes."));
   if(!suggestions.length)panel.append(h("p",{},"No changed sections to review."));
   for(const [key,label] of suggestions){
-    panel.append(h("fieldset",{class:"fs"},h("legend",{},label),h("label",{},h("input",{type:"checkbox",disabled:stale||!!current.pending||!draft.findings,checked:current.selected.has(key),onchange:e=>{
+    panel.append(h("fieldset",{class:"fs"},h("legend",{},label),h("label",{},h("input",{type:"checkbox",disabled:stale||!!current.pending||!hasTypedBindings,checked:current.selected.has(key),onchange:e=>{
       if(e.target.checked)current.selected.add(key);else current.selected.delete(key);
       document.getElementById("review-intelligence").disabled=!current.selected.size;
     }})," Select this replacement"),
-      h("div",{class:"grid2"},h("div",{},h("h4",{},"Current"),researchValue(a[key],sources)),h("div",{},h("h4",{},"Proposed"),researchValue(draft.sections[key],sources)))));
+      h("div",{class:"grid2"},h("div",{},h("h4",{},"Current"),researchValue(a[key],currentSources)),h("div",{},h("h4",{},"Proposed"),researchValue(draft.sections[key],proposedSources)))));
   }
-  panel.append(h("h3",{},"Research sources"),h("ol",{class:"tight"},draft.sources.map(source=>h("li",{},galaxyLink(source.url,"["+source.ref+"] "+source.title),
+  panel.append(h("h3",{},"Research sources"),h("ol",{class:"tight"},proposedSources.map(source=>h("li",{},galaxyLink(source.url,"["+source.ref+"] "+source.title),
     h("p",{class:"note"},source.publisher+" · Published "+(source.date||"date unverified")+" · Research access "+(source.accessedAt||"date unrecorded"))))));
   if(current.pending){
     panel.append(h("p",{},"Confirm replacement of the checked sections in your private profile. Existing citations remain available."),
       h("button",{class:"btn primary",disabled:current.saving,onclick:()=>applyIntelligence(current)},"Apply selected changes"),
       h("button",{class:"btn",disabled:current.saving,onclick:()=>{current.pending=null;render();}},"Back to section selection"));
   }else{
-    panel.append(h("button",{id:"review-intelligence",class:"btn primary",disabled:stale||!current.selected.size||!draft.findings,onclick:()=>{
+    panel.append(h("button",{id:"review-intelligence",class:"btn primary",disabled:stale||!current.selected.size||!hasTypedBindings,onclick:()=>{
       try{current.pending=stageIntelligence(a,job,current.selected);current.error="";}
       catch(error){current.error=error.message;}
       render();

@@ -194,4 +194,65 @@ test('F-01/F-02: authoritative server enforces anti-forgery, rename staleness, e
   assert.equal(renamedResp.actor.campaigns[0].evidenceStatus, 'stale');
   assert.equal(renamedResp.actor.campaigns[0].evidenceReview, undefined);
   assert.equal(renamedResp.actor.campaigns[0].evidenceHistory.at(-1).previousName, 'Original Campaign');
+
+  // Re-approve, then verify omitting campaignId on PUT rejects (400), omitting on review rejects (400),
+  // changing source locator downgrades to stale, and deleting writes campaignHistory tombstone.
+  const campR = renamedResp.actor.campaigns[0];
+  const rev2 = await (await handleProfiles(request('PUT', {
+    action: 'review-campaign-evidence',
+    actorId: actor.id,
+    expectedRevision: renamedResp.actor._revision,
+    campaignId: campR.campaignId,
+    campaignName: campR.name,
+    expectedContextVersion: computeCampaignContextVersion(actor.id, campR, renamedResp.actor.sources),
+    expectedEvidenceVersion: computeCampaignEvidenceVersion(campR.evidence),
+    decision: 'approve',
+    confirmFullSet: true,
+    rationale: 'Re-approved after rename against cited report S1.',
+  }), db2, seed)).json();
+  assert.equal(rev2.actor.campaigns[0].evidenceStatus, 'current');
+
+  // Direct PUT omitting campaignId for identified campaign -> 400
+  const omitId = await handleProfiles(request('PUT', {
+    actor: { ...rev2.actor, campaigns: [{ ...rev2.actor.campaigns[0], campaignId: undefined, evidenceStatus: undefined, evidenceReview: undefined }] },
+    expectedRevision: rev2.actor._revision,
+  }), db2, seed);
+  assert.equal(omitId.status, 400);
+
+  // Review omitting campaignId for identified campaign -> 400
+  const omitIdRev = await handleProfiles(request('PUT', {
+    action: 'review-campaign-evidence',
+    actorId: actor.id,
+    expectedRevision: rev2.actor._revision,
+    campaignName: rev2.actor.campaigns[0].name,
+    expectedContextVersion: computeCampaignContextVersion(actor.id, rev2.actor.campaigns[0], rev2.actor.sources),
+    expectedEvidenceVersion: computeCampaignEvidenceVersion(rev2.actor.campaigns[0].evidence),
+    decision: 'approve', confirmFullSet: true, rationale: 'Attempting name-only review.',
+  }), db2, seed);
+  assert.equal(omitIdRev.status, 400);
+
+  // Changing referenced source locator -> stale
+  const locatorEdit = await (await handleProfiles(request('PUT', {
+    actor: { ...rev2.actor, sources: [{ ...rev2.actor.sources[0], locator: 'p. 9' }] },
+    expectedRevision: rev2.actor._revision,
+  }), db2, seed)).json();
+  assert.equal(locatorEdit.actor.campaigns[0].evidenceStatus, 'stale');
+
+  // Deleting campaign preserves deletion tombstone in campaignHistory
+  const deleted = await (await handleProfiles(request('PUT', {
+    actor: { ...locatorEdit.actor, campaigns: [] },
+    expectedRevision: locatorEdit.actor._revision,
+  }), db2, seed)).json();
+  assert.equal(deleted.actor.campaigns.length, 0);
+  const tomb = deleted.actor.campaignHistory.find(h => h.campaignId === campR.campaignId);
+  assert.ok(tomb, 'Expected deletion tombstone for renamed campaign');
+  assert.equal(tomb.deletedBy, 'owner');
+  assert.equal(tomb.sources[0].locator, 'p. 9');
+
+  // Direct tampering with campaignHistory -> 400
+  const tamperedHist = await handleProfiles(request('PUT', {
+    actor: { ...deleted.actor, campaignHistory: [] },
+    expectedRevision: deleted.actor._revision,
+  }), db2, seed);
+  assert.equal(tamperedHist.status, 400);
 });

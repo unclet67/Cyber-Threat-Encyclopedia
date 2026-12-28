@@ -3,7 +3,7 @@ import {
   DIAMOND_ELEMENTS,
   EVIDENCE_STATUSES,
   isValidEvidenceReview,
-  mergeCampaignEdits,
+  mergeCampaignsWithHistory,
   resolveCampaignMatch,
   reviewCampaignEvidence,
 } from '../lib/campaign-records.mjs';
@@ -30,7 +30,7 @@ const diamondElements = new Set(DIAMOND_ELEMENTS);
 const evidenceStatuses = new Set(EVIDENCE_STATUSES);
 const campaignIdRe = /^[a-z0-9][a-z0-9_-]{3,79}$/;
 const datePrefixRe = /^((19|20)\d{2})(?:-(\d{2})(?:-(\d{2}))?)?(?:\s*\([^)]+\))?$/;
-const citeRe = /\[(S\d+|R-[0-9a-f]{8}-\d+|MS|M)\]/g;
+const citeRe = /\[(S\d+|R-(?:[0-9a-f]{8}|[0-9a-f]{32})-\d+|MS|M)\]/g;
 
 function validSourceUrl(val) {
   if (typeof val !== 'string') return false;
@@ -85,6 +85,8 @@ function validateActorPayload(actor) {
   for (const t of actor.attack)
     if (!t || typeof t !== 'object' || typeof t.id !== 'string' || !/^T\d{4}(\.\d{3})?$/.test(t.id) || typeof t.name !== 'string' || !t.name.trim() || typeof t.source !== 'string' || !t.source.trim() || !Array.isArray(t.tactics) || t.tactics.some(tc => !validTactics.has(tc)))
       return 'Each ATT&CK technique requires a valid T#### ID, name, source, and valid tactics.';
+  if (actor.campaignHistory !== undefined && (!Array.isArray(actor.campaignHistory) || actor.campaignHistory.length > 100 || actor.campaignHistory.some(h => !h || typeof h !== 'object' || Array.isArray(h))))
+    return 'Invalid campaignHistory list (maximum 100 entries).';
   const refs = new Set();
   for (const s of actor.sources) {
     if (!s || typeof s !== 'object' || !validSourceUrl(s.url))
@@ -120,7 +122,7 @@ function validateActorPayload(actor) {
       }
     }
   }
-  const { sources, provenance, _revision, ...rest } = actor;
+  const { sources, provenance, _revision, campaignHistory, ...rest } = actor;
   const cited = [...JSON.stringify(rest).matchAll(citeRe)].map(m => m[1]);
   for (const ref of cited)
     if (!refs.has(ref)) return `Profile text cites [${ref}] which is not in sources.`;
@@ -211,16 +213,27 @@ export async function handleProfiles(request, db, snapshot) {
       const validationError = validateActorPayload(actor);
       if (validationError) return json({ error: validationError }, 400);
       const previousActor = method === 'PUT' ? (existing ? JSON.parse(existing.document) : seedActor) : null;
+      const existingHistory = Array.isArray(previousActor?.campaignHistory) ? previousActor.campaignHistory : [];
+      if (actor.campaignHistory !== undefined && !sameCanonical(actor.campaignHistory, existingHistory)) {
+        return json({ error: 'Campaign deletion history cannot be modified directly.' }, 400);
+      }
+      const deletedCampaignIds = new Set(existingHistory.map(h => h?.campaignId).filter(Boolean));
+      const now = new Date().toISOString();
       let matchPairs;
       let mergedCampaigns;
+      let campaignHistory;
       try {
-        matchPairs = resolveCampaignMatch(previousActor?.campaigns || [], actor.campaigns).pairs;
-        mergedCampaigns = mergeCampaignEdits(previousActor?.campaigns || [], actor.campaigns, {
+        matchPairs = resolveCampaignMatch(previousActor?.campaigns || [], actor.campaigns, { deletedCampaignIds }).pairs;
+        const mergedResult = mergeCampaignsWithHistory(previousActor?.campaigns || [], actor.campaigns, {
           actorId: id,
           previousSources: previousActor?.sources || [],
           nextSources: actor.sources,
-          now: new Date().toISOString(),
+          existingHistory,
+          deletedBy: userId,
+          now,
         });
+        mergedCampaigns = mergedResult.campaigns;
+        campaignHistory = mergedResult.campaignHistory;
       } catch (err) {
         return json({ error: err.message }, 400);
       }
@@ -238,8 +251,15 @@ export async function handleProfiles(request, db, snapshot) {
           return json({ error: 'Campaign evidence cannot be marked current during a profile save. Save changes first, then explicitly review the exact saved campaign version.' }, 400);
         }
       }
-      const { _revision, ...data } = actor;
-      document = { ...data, campaigns: mergedCampaigns, primaryName: actor.primaryName.trim(), updatedAt: new Date().toISOString(), updatedBy: userId };
+      const { _revision, campaignHistory: _ignoredHistory, ...data } = actor;
+      document = {
+        ...data,
+        campaigns: mergedCampaigns,
+        ...(campaignHistory && campaignHistory.length ? { campaignHistory } : {}),
+        primaryName: actor.primaryName.trim(),
+        updatedAt: now,
+        updatedBy: userId,
+      };
     }
     const revision = expectedRevision + 1;
     // Atomic revision check also protects against a concurrent write after the SELECT.

@@ -49,7 +49,7 @@ GROUP_RE = re.compile(r"G\d{4}")
 TECH_RE = re.compile(r"T\d{4}(\.\d{3})?")
 TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z")
 DATE_PREFIX_RE = re.compile(r"^((19|20)\d{2})(?:-(\d{2})(?:-(\d{2}))?)?(?:\s*\([^)]+\))?$")
-CITE_RE = re.compile(r"\[(S\d+|R-[0-9a-f]{8}-\d+|MS|M)\]")
+CITE_RE = re.compile(r"\[(S\d+|R-(?:[0-9a-f]{8}|[0-9a-f]{32})-\d+|MS|M)\]")
 
 errors, warnings = [], []
 in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
@@ -221,7 +221,14 @@ def check_actor(a, seen, all_ids):
                     if not isinstance(sr, str) or sr not in c_src_set or sr not in ref_set:
                         error(ew, f"sourceRef '{sr}' must be listed in campaign sources and actor sources")
 
-    body = json.dumps({k: v for k, v in a.items() if k not in ("sources", "provenance")})
+    if "campaignHistory" in a and (
+        not isinstance(a["campaignHistory"], list)
+        or len(a["campaignHistory"]) > 100
+        or any(not isinstance(h, dict) for h in a["campaignHistory"])
+    ):
+        error(where, "campaignHistory must be a list of at most 100 objects")
+
+    body = json.dumps({k: v for k, v in a.items() if k not in ("sources", "provenance", "campaignHistory")})
     for ref in sorted(set(CITE_RE.findall(body)) - ref_set):
         error(where, f"cites [{ref}] but has no source with that ref")
 

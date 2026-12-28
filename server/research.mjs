@@ -1,3 +1,4 @@
+import { findCitationConflicts } from '../lib/intelligence-update.mjs';
 import { researchLimits, researchPeriods, researchBudget } from './research-budget.mjs';
 import { makeResearchRequest, parseResearch, UUID_RE } from './research-schema.mjs';
 
@@ -40,7 +41,16 @@ export async function handleResearch(request, env, snapshot, fetchApi = fetch) {
         catch (error) { return json({ error: error.message }, 502); }
         if (['queued', 'in_progress'].includes(response.status)) row.status = response.status;
         else {
-          try { row.result = JSON.stringify({ draft: parseResearch(response, row.id) }); row.status = 'completed'; }
+          try {
+            const storedPoll = await db.prepare('SELECT document, revision, deleted FROM profiles WHERE user_id = ? AND actor_id = ?').bind(userId, row.actor_id).first();
+            const pollActor = storedPoll ? (storedPoll.deleted ? null : { ...JSON.parse(storedPoll.document), _revision: storedPoll.revision }) : snapshot.actors.find(a => a.id === row.actor_id);
+            const draft = parseResearch(response, row.id, { actor: pollActor || null });
+            if (pollActor && findCitationConflicts(pollActor, draft).length) {
+              throw new Error('A citation conflicts with an existing source. Review a fresh draft.');
+            }
+            row.result = JSON.stringify({ draft });
+            row.status = 'completed';
+          }
           catch (error) { row.result = JSON.stringify({ error: error.message }); row.status = 'failed'; }
         }
         await db.prepare('UPDATE research_jobs SET status = ?, result = ? WHERE id = ? AND user_id = ?').bind(row.status, row.result, row.id, userId).run();
@@ -81,7 +91,13 @@ export async function handleResearch(request, env, snapshot, fetchApi = fetch) {
       const response = await api('', { method: 'POST', headers: { 'Idempotency-Key': requestId }, body: JSON.stringify(makeResearchRequest(actor, body.focus, env.RESEARCH_MODEL || 'gpt-5.5')) });
       let status = ['queued', 'in_progress'].includes(response.status) ? response.status : 'completed';
       let result = null;
-      if (status === 'completed') result = JSON.stringify({ draft: parseResearch(response, requestId) });
+      if (status === 'completed') {
+        const draft = parseResearch(response, requestId, { actor });
+        if (findCitationConflicts(actor, draft).length) {
+          throw new Error('A citation conflicts with an existing source. Review a fresh draft.');
+        }
+        result = JSON.stringify({ draft });
+      }
       await db.prepare('UPDATE research_jobs SET response_id = ?, status = ?, result = ? WHERE id = ? AND user_id = ?')
         .bind(response.id, status, result, requestId, userId).run();
       return json({ job: { id: requestId, actorId: actor.id, baseRevision: actor._revision || 0, status, ...(result ? JSON.parse(result) : {}) } }, 202);

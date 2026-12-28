@@ -226,3 +226,81 @@ test('explicit version-bound review restores current only on exact saved context
   assert.equal(rejected.campaign.evidenceStatus, 'rejected');
   assert.equal(isValidEvidenceReview({ ...approved, campaigns: rejected.campaigns }, rejected.campaign), false);
 });
+
+test('Pass 2 F-01/F-02: strict campaignId matching, non-reused deleted IDs, deletion tombstones, and source locator/excerpt invalidation', async () => {
+  const { mergeCampaignsWithHistory, resolveCampaignMatch } = await import('../lib/campaign-records.mjs');
+  const actor = baseActor();
+  actor.sources[0].locator = 'p. 1';
+  actor.sources[0].excerpt = 'Original excerpt text.';
+  const reviewed = approve(actor);
+  const camp = reviewed.campaigns[0];
+
+  // Missing campaignId on already-identified campaign must reject
+  assert.throws(() => resolveCampaignMatch(reviewed.campaigns, [{ ...camp, campaignId: undefined }]), /stable campaignId/i);
+  assert.throws(() => resolveCampaignMatch(reviewed.campaigns, [{ ...camp, campaignId: undefined, originName: camp.name }]), /stable campaignId/i);
+
+  // Unknown campaignId for existing identified campaign without isNew rejects
+  assert.throws(() => resolveCampaignMatch(reviewed.campaigns, [{ ...camp, campaignId: 'cmp-unknown-999' }]), /Unknown campaignId/i);
+
+  // reviewCampaignEvidence without campaignId on identified campaign rejects with 400
+  assert.throws(() => reviewCampaignEvidence(reviewed, {
+    campaignName: camp.name,
+    expectedContextVersion: computeCampaignContextVersion(reviewed.id, camp, reviewed.sources),
+    expectedEvidenceVersion: computeCampaignEvidenceVersion(camp.evidence),
+    decision: 'approve', confirmFullSet: true, rationale: 'Valid rationale here.', reviewer: 'analyst-1',
+  }), err => err.statusCode === 400 && /stable campaignId/i.test(err.message));
+
+  // Changing referenced source locator, excerpt, datePrecision, or nested provenance invalidates current review
+  for (const patch of [
+    { locator: 'p. 9' },
+    { excerpt: 'Modified excerpt text.' },
+    { datePrecision: 'month' },
+    { provenance: { sourceType: 'revised' } },
+  ]) {
+    const nextSources = [{ ...reviewed.sources[0], ...patch }, reviewed.sources[1]];
+    const res = mergeCampaignsWithHistory(reviewed.campaigns, [camp], {
+      actorId: reviewed.id, previousSources: reviewed.sources, nextSources,
+    });
+    assert.equal(res.campaigns[0].evidenceStatus, 'stale', `Expected stale for patch ${JSON.stringify(patch)}`);
+    assert.equal(res.campaigns[0].evidenceReview, undefined);
+  }
+
+  // Reordering actor.sources or editing unreferenced S2 preserves current review
+  const reorderedAndUnref = [{ ...reviewed.sources[1], locator: 'p. 99' }, { ...reviewed.sources[0] }];
+  const preserved = mergeCampaignsWithHistory(reviewed.campaigns, [camp], {
+    actorId: reviewed.id, previousSources: reviewed.sources, nextSources: reorderedAndUnref,
+  });
+  assert.equal(preserved.campaigns[0].evidenceStatus, 'current');
+  assert.equal(isValidEvidenceReview({ ...reviewed, sources: reorderedAndUnref }, preserved.campaigns[0]), true);
+
+  // Deleting campaign preserves full tombstone provenance
+  const deleted = mergeCampaignsWithHistory(reviewed.campaigns, [], {
+    actorId: reviewed.id, previousSources: reviewed.sources, nextSources: reviewed.sources, deletedBy: 'analyst-1', now: '2025-04-01T00:00:00Z',
+  });
+  assert.equal(deleted.campaigns.length, 0);
+  assert.equal(deleted.campaignHistory.length, 1);
+  const tomb = deleted.campaignHistory[0];
+  assert.equal(tomb.event, 'campaign_deleted');
+  assert.equal(tomb.campaignId, 'cmp-0001');
+  assert.equal(tomb.deletedBy, 'analyst-1');
+  assert.equal(tomb.evidenceReview.reviewer, 'analyst-1');
+  assert.equal(tomb.contextVersion, camp.evidenceReview.contextVersion);
+  assert.equal(tomb.sources[0].locator, 'p. 1');
+
+  // Reusing deleted campaignId rejects
+  assert.throws(() => mergeCampaignsWithHistory([], [{ ...camp, evidence: [{ ...baseEvidence[0] }] }], {
+    actorId: reviewed.id, existingHistory: deleted.campaignHistory,
+  }), /deleted campaign/i);
+
+  // Recreating same campaign name without ID generates a distinct new ID and stays pending
+  const recreated = mergeCampaignsWithHistory([], [{
+    date: '2025-05', name: 'Campaign Alpha', summary: 'Recreated [S1]', sources: ['S1'],
+    evidence: [{ ...baseEvidence[0] }],
+  }], {
+    actorId: reviewed.id, previousSources: reviewed.sources, nextSources: reviewed.sources,
+    existingHistory: deleted.campaignHistory, now: '2025-05-01T00:00:00Z',
+  });
+  assert.notEqual(recreated.campaigns[0].campaignId, 'cmp-0001');
+  assert.equal(recreated.campaigns[0].evidenceStatus, 'pending');
+  assert.equal(recreated.campaignHistory.length, 1);
+});
