@@ -304,3 +304,63 @@ test('Pass 2 F-01/F-02: strict campaignId matching, non-reused deleted IDs, dele
   assert.equal(recreated.campaigns[0].evidenceStatus, 'pending');
   assert.equal(recreated.campaignHistory.length, 1);
 });
+
+test('Pass 3 F-01/F-03: rejects unknown unmarked campaignId, assigns stable ID without evidence, and blocks actor-only scope promotion', async () => {
+  const { isCampaignScopedEvidence, mergeCampaignsWithHistory, resolveCampaignMatch } = await import('../lib/campaign-records.mjs');
+
+  // F01-X01: unknown client campaignId without isNew rejects even on a brand-new name
+  assert.throws(
+    () => resolveCampaignMatch([], [{ campaignId: 'cmp-0123456789abcdef', name: 'Brand New', date: '2025-01', summary: 'New [S1]', sources: ['S1'] }]),
+    /Unknown campaignId/i
+  );
+
+  // F01-X02: explicit isNew campaign without evidence receives a server-authoritative stable ID
+  const created = mergeCampaignsWithHistory([], [{
+    name: 'No Evidence Yet', date: '2025-01', summary: 'Summary [S1]', sources: ['S1'], isNew: true, campaignId: 'cmp-client-ignored',
+  }], { actorId: 'synthetic-actor', now: '2025-06-01T00:00:00Z' });
+  assert.match(created.campaigns[0].campaignId, /^cmp-[0-9a-f]{16}$/);
+  assert.notEqual(created.campaigns[0].campaignId, 'cmp-client-ignored');
+  assert.equal(created.campaigns[0].evidence, undefined);
+
+  // Untouched legacy ID-less campaign stays ID-less on no-op merge
+  const legacyNoop = mergeCampaignsWithHistory(
+    [{ date: '2024', name: 'Legacy Camp', summary: 'Old [S1]', sources: ['S1'] }],
+    [{ date: '2024', name: 'Legacy Camp', summary: 'Old [S1]', sources: ['S1'] }],
+    { actorId: 'synthetic-actor', previousSources: baseSources, nextSources: baseSources }
+  );
+  assert.equal(legacyNoop.campaigns[0].campaignId, undefined);
+
+  // BP-X02: actor-only evidence cannot be approved as campaign-specific evidence
+  const actorOnly = baseActor();
+  actorOnly.sources[0].provenance = { scope: 'actor-only', lineage: 'fixture' };
+  actorOnly.campaigns[0].evidence = [{
+    element: 'victim', text: 'Synthetic victim claim', excerpt: 'Actor-level sector interest only; no case or victim identified.',
+    sourceRef: 'S1', scope: 'actor-only', campaignScope: 'actor-only',
+  }];
+  assert.equal(isCampaignScopedEvidence(actorOnly, actorOnly.campaigns[0], actorOnly.campaigns[0].evidence[0], actorOnly.sources[0]), false);
+  assert.throws(() => reviewCampaignEvidence(actorOnly, {
+    campaignId: actorOnly.campaigns[0].campaignId,
+    expectedContextVersion: computeCampaignContextVersion(actorOnly.id, actorOnly.campaigns[0], actorOnly.sources),
+    expectedEvidenceVersion: computeCampaignEvidenceVersion(actorOnly.campaigns[0].evidence),
+    decision: 'approve', confirmFullSet: true, rationale: 'Attempting to approve actor-only item.', reviewer: 'analyst-1',
+  }), err => err.statusCode === 400 && /actor-only/i.test(err.message));
+
+  // Rejecting actor-only evidence still works
+  const rejected = reviewCampaignEvidence(actorOnly, {
+    campaignId: actorOnly.campaigns[0].campaignId,
+    expectedContextVersion: computeCampaignContextVersion(actorOnly.id, actorOnly.campaigns[0], actorOnly.sources),
+    expectedEvidenceVersion: computeCampaignEvidenceVersion(actorOnly.campaigns[0].evidence),
+    decision: 'reject', confirmFullSet: false, rationale: 'Actor-only lead cannot substantiate campaign victim.', reviewer: 'analyst-1',
+  });
+  assert.equal(rejected.campaign.evidenceStatus, 'rejected');
+
+  // BP-X03: case-specific scoped evidence approves cleanly
+  const caseScoped = baseActor();
+  caseScoped.sources[0].provenance = { scope: 'campaign', lineage: 'fixture' };
+  caseScoped.campaigns[0].evidence = [{
+    element: 'victim', text: 'Case victim confirmed.', excerpt: 'Report identified the case victim.',
+    sourceRef: 'S1', scope: 'campaign', campaignScope: caseScoped.campaigns[0].campaignId,
+  }];
+  const approvedCase = approve(caseScoped);
+  assert.equal(approvedCase.campaigns[0].evidenceStatus, 'current');
+});

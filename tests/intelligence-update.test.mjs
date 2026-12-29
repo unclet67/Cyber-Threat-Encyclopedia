@@ -24,10 +24,10 @@ test('staging preserves identity, current citations and unselected sections and 
   const actor = { id: 'volt-typhoon', _revision: 3, primaryName: 'Volt Typhoon', aliases: [{ name: 'Alias' }],
     objectives: 'Old [S1]', capabilities: { summary: 'Curated' }, sources: [{ ref: 'S1', url: 'https://example.org', date: '2025-01-01' }] };
   const job = { actorId: actor.id, baseRevision: 3, draft: {
-    findings: [{ id: 'F1', category: 'actor-reporting', claim: `Volt Typhoon targeted critical infrastructure [${ref}].`, confidence: 'moderate', gap: '' }],
+    findings: [{ id: 'F1', category: 'actor-reporting', actorScope: 'volt-typhoon', claim: `Volt Typhoon targeted critical infrastructure [${ref}].`, confidence: 'moderate', gap: '' }],
     sectionBindings: [{ section: 'objectives', findingIds: ['F1'] }],
     sections: { objectives: `Volt Typhoon targeted critical infrastructure [${ref}].`, capabilities: { summary: 'Curated' }, primaryName: 'Other' },
-    sources: [{ ref, date: '2025-02-01', accessedAt: '2026-12-02', url: 'https://example.org/new', title: 'New report', publisher: 'CISA' }, { ref: 'R-b1234567123442348234123456789012-2', date: '2025-02-02', url: 'https://example.org/unused', title: 'Unused', publisher: 'CISA' }],
+    sources: [{ ref, date: '2025-02-01', accessedAt: '2026-12-02', url: 'https://example.org/new', title: 'New report', publisher: 'CISA', locator: 'p. 2' }, { ref: 'R-b1234567123442348234123456789012-2', date: '2025-02-02', url: 'https://example.org/unused', title: 'Unused', publisher: 'CISA' }],
   } };
   assert.deepEqual(intelligenceChanges(actor, job.draft), ['objectives']);
   const next = stageIntelligence(actor, job, new Set(['objectives']));
@@ -46,10 +46,10 @@ test('Pass 2 F-03/F-04: staging enforces typed bindings/grounding and findCitati
     sources: [{ ref: legacyRef, date: '2025-01-01', url: 'https://fixture.invalid/existing', title: 'Old', publisher: 'Fixture' }],
   };
   const conflictingDraft = {
-    findings: [{ id: 'F1', category: 'actor-reporting', claim: `Volt Typhoon activity [${legacyRef}].`, confidence: 'moderate', gap: '' }],
+    findings: [{ id: 'F1', category: 'actor-reporting', actorScope: 'volt-typhoon', claim: `Volt Typhoon activity [${legacyRef}].`, confidence: 'moderate', gap: '' }],
     sectionBindings: [{ section: 'objectives', findingIds: ['F1'] }],
     sections: { objectives: `Volt Typhoon activity [${legacyRef}].` },
-    sources: [{ ref: legacyRef, date: '2025-01-02', url: 'https://fixture.invalid/new', title: 'New', publisher: 'Fixture' }],
+    sources: [{ ref: legacyRef, date: '2025-01-02', url: 'https://fixture.invalid/new', title: 'New', publisher: 'Fixture', locator: 'p. 1' }],
   };
   const conflicts = findCitationConflicts(actor, conflictingDraft);
   assert.equal(conflicts.length, 1);
@@ -62,7 +62,7 @@ test('Pass 2 F-03/F-04: staging enforces typed bindings/grounding and findCitati
     draft: {
       findings: [],
       sections: { objectives: 'Unbound claim [R-b1234567-1].' },
-      sources: [{ ref: 'R-b1234567-1', date: '2025-01-01', url: 'https://fixture.invalid/ok', title: 'Ok', publisher: 'Fixture' }],
+      sources: [{ ref: 'R-b1234567-1', date: '2025-01-01', url: 'https://fixture.invalid/ok', title: 'Ok', publisher: 'Fixture', locator: 'p. 1' }],
     },
   };
   assert.throws(() => stageIntelligence(actor, untypedJob, new Set(['objectives'])), /sectionBindings/);
@@ -72,11 +72,35 @@ test('Pass 2 F-03/F-04: staging enforces typed bindings/grounding and findCitati
   const reversedJob = {
     actorId: actor.id, baseRevision: 1,
     draft: {
-      findings: [{ id: 'F1', category: 'actor-reporting', claim: `Volt Typhoon targeted telecoms [${ref}].`, confidence: 'moderate', gap: '' }],
+      findings: [{ id: 'F1', category: 'actor-reporting', actorScope: 'volt-typhoon', claim: `Volt Typhoon targeted telecoms [${ref}].`, confidence: 'moderate', gap: '' }],
       sectionBindings: [{ section: 'objectives', findingIds: ['F1'] }],
       sections: { objectives: `Volt Typhoon never targeted telecoms [${ref}].` },
-      sources: [{ ref, date: '2025-01-01', url: 'https://fixture.invalid/ok', title: 'Ok', publisher: 'Fixture' }],
+      sources: [{ ref, date: '2025-01-01', url: 'https://fixture.invalid/ok', title: 'Ok', publisher: 'Fixture', locator: 'p. 1' }],
     },
   };
   assert.throws(() => stageIntelligence(actor, reversedJob, new Set(['objectives'])), /not demonstrably grounded/);
+});
+
+test('Pass 3 F-03: stageIntelligence rejects omitted actorScope, speculation truncation, conference mention, taxonomy ATT&CK, and missing locator/excerpt', () => {
+  const ref = 'R-d1234567123442348234123456789012-1';
+  const actor = { id: 'fixture-alpha', _revision: 1, primaryName: 'Fixture Alpha', aliases: [], objectives: '', targeting: { sectors: [], regions: [], notes: '' }, attack: [], sources: [] };
+  const makeJob = (section, value, finding, sourceExtra = { locator: 'p. 3' }) => ({
+    actorId: actor.id, baseRevision: 1,
+    draft: {
+      findings: [{ id: 'F1', category: 'actor-reporting', confidence: 'moderate', gap: '', ...finding }],
+      sectionBindings: [{ section, findingIds: ['F1'] }],
+      sections: { [section]: value },
+      sources: [{ ref, date: '2025-01-01', url: 'https://fixture.invalid/report', title: 'Report', publisher: 'Fixture', ...sourceExtra }],
+    },
+  });
+  // F03-X02 omitted actorScope
+  assert.throws(() => stageIntelligence(actor, makeJob('objectives', `Fixture Beta targeted telecom networks [${ref}].`, { claim: `Fixture Beta targeted telecom networks [${ref}].` }), new Set(['objectives'])), /actorScope/);
+  // F03-X03 speculation prefix stripped
+  assert.throws(() => stageIntelligence(actor, makeJob('objectives', `Fixture Alpha targeted telecom networks [${ref}].`, { actorScope: 'fixture-alpha', claim: `Researchers speculate that Fixture Alpha targeted telecom networks [${ref}].` }), new Set(['objectives'])), /not demonstrably grounded/);
+  // F03-X04 conference mention promoted to sector
+  assert.throws(() => stageIntelligence(actor, makeJob('targeting', { sectors: ['Telecom'], regions: [], notes: `Fixture Alpha appeared at a telecom industry conference [${ref}].` }, { actorScope: 'fixture-alpha', claim: `Fixture Alpha appeared at a telecom industry conference [${ref}].` }), new Set(['targeting'])), /established targeting relationship/);
+  // F03-X05 taxonomy example promoted to ATT&CK
+  assert.throws(() => stageIntelligence(actor, makeJob('attack', [{ id: 'T1070', name: 'Indicator Removal', source: `Fixture Alpha observed this technique [${ref}].`, tactics: ['stealth'] }], { actorScope: 'fixture-alpha', claim: `Fixture Alpha report discussed T1070 Indicator Removal as a taxonomy example [${ref}].` }), new Set(['attack'])), /taxonomy examples are not eligible/);
+  // F03-X06 missing locator and excerpt
+  assert.throws(() => stageIntelligence(actor, makeJob('objectives', `Fixture Alpha targeted telecom networks [${ref}].`, { actorScope: 'fixture-alpha', claim: `Fixture Alpha targeted telecom networks [${ref}].` }, {}), new Set(['objectives'])), /locator or excerpt/);
 });

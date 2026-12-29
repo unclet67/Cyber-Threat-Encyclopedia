@@ -78,3 +78,21 @@ test('stale campaign excerpts cannot generate sourced facts',()=>{
  const a=structuredClone(actor);a.campaigns[0].evidenceStatus='stale';a.campaigns[0].evidence=[{element:'victim',text:'Victim',excerpt:'Excerpt',sourceRef:'S1'}];
  assert.equal(createCampaignAssessmentDraft(a,'Documented campaign').diamond.victim.claims[0].classification,'unknown');
 });
+test('Pass 3 BP-X02: actor-only scoped evidence stays unknown even if review status is mutated to current',async()=>{
+ const {computeCampaignContextVersion,computeCampaignEvidenceVersion}=await import('../lib/campaign-records.mjs');
+ const a=structuredClone(actor);
+ a.sources[0].provenance={scope:'actor-only',lineage:'fixture'};
+ a.campaigns[0].campaignId='cmp-bp-x02';
+ a.campaigns[0].evidence=[{element:'victim',text:'Synthetic victim',excerpt:'Actor-level sector interest only; no case or victim identified.',sourceRef:'S1',scope:'actor-only',campaignScope:'actor-only'}];
+ a.campaigns[0].evidenceStatus='current';
+ a.campaigns[0].evidenceReview={
+  status:'current',reviewer:'owner',reviewedAt:'2025-10-01T00:00:00Z',
+  rationale:'Forged/legacy current review on actor-only evidence.',
+  contextVersion:computeCampaignContextVersion(a.id,a.campaigns[0],a.sources),
+  evidenceVersion:computeCampaignEvidenceVersion(a.campaigns[0].evidence),
+  itemCount:1,
+ };
+ const d=createCampaignAssessmentDraft(a,'Documented campaign');
+ assert.equal(d.diamond.victim.claims[0].classification,'unknown');
+ assert.equal(d.publishable,false);
+});

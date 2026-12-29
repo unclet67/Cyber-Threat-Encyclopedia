@@ -18,8 +18,8 @@ function completion(url = sourceUrl) {
     { type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
       summary: 'Research found reporting [R1].', cautions: ['Publication date unverified.'],
       sections: { ...emptySections(), identification: { summary: 'Public reporting [R1].', firstObserved: '', notes: '' } },
-      sources: [{ ref: 'R1', date: '2025-01-01', publisher: 'CISA', title: 'Public advisory', url }],
-      findings: [{ id: 'F1', category: 'actor-reporting', claim: 'Public reporting [R1].', confidence: 'moderate', gap: '' }],
+      sources: [{ ref: 'R1', date: '2025-01-01', publisher: 'CISA', title: 'Public advisory', url, locator: 'p. 1' }],
+      findings: [{ id: 'F1', category: 'actor-reporting', actorScope: 'salt-typhoon', claim: 'Public reporting [R1].', confidence: 'moderate', gap: '' }],
       sectionBindings: [{ section: 'identification', findingIds: ['F1'] }],
     }) }] },
   ] };
@@ -163,6 +163,7 @@ test('rename preserves prose tokens like R2/R8/R15 and allows refs shared betwee
   const part = result.output[1].content[0];
   const draft = JSON.parse(part.text);
   draft.sources[0].date = '2025-09-03';
+  draft.sources[0].locator = 'p. 2';
   draft.summary = 'Targets Windows Server 2012 R2 and logs R8/R15 values [R1].';
   draft.sections.identification = {
     summary: 'Observed on Windows Server 2012 R2 [R1].',
@@ -171,9 +172,9 @@ test('rename preserves prose tokens like R2/R8/R15 and allows refs shared betwee
   };
   draft.sections.campaigns = [{ date: '2025-09', name: 'Campaign R2', summary: 'Campaign R2 abused Windows Server 2012 R2 in 2025-09 [R1].', sources: ['R1'] }];
   draft.findings = [
-    { id: 'F1', category: 'actor-reporting', claim: 'Observed on Windows Server 2012 R2 [R1].', confidence: 'moderate', gap: '' },
-    { id: 'F2', category: 'actor-reporting', claim: 'Register R8 noted [R1].', confidence: 'moderate', gap: '' },
-    { id: 'F3', category: 'actor-reporting', claim: 'Campaign R2 abused Windows Server 2012 R2 in 2025-09 [R1].', confidence: 'moderate', gap: '' },
+    { id: 'F1', category: 'actor-reporting', actorScope: 'salt-typhoon', claim: 'Observed on Windows Server 2012 R2 [R1].', confidence: 'moderate', gap: '' },
+    { id: 'F2', category: 'actor-reporting', actorScope: 'salt-typhoon', claim: 'Register R8 noted [R1].', confidence: 'moderate', gap: '' },
+    { id: 'F3', category: 'actor-reporting', actorScope: 'salt-typhoon', claim: 'Campaign R2 abused Windows Server 2012 R2 in 2025-09 [R1].', confidence: 'moderate', gap: '' },
     { id: 'F4', category: 'taxonomy', claim: 'Also discusses technique label change [R1].', confidence: 'high', gap: '' },
   ];
   draft.sectionBindings = [
@@ -208,14 +209,14 @@ test('F-03: blocks untyped drafts, actor substitution, polarity reversal, ungrou
       summary: 'Fixture Windows Server 2012 R2 [R1]',
       cautions: [],
       sections: emptySections(),
-      sources: [{ ref: 'R1', date: '2025-01-01', publisher: 'Fixture', title: 'Advisory | R2', url: sourceUrl }],
+      sources: [{ ref: 'R1', date: '2025-01-01', publisher: 'Fixture', title: 'Advisory | R2', url: sourceUrl, locator: 'p. 1' }],
       ...overrides,
     };
     part.text = JSON.stringify(draft);
     return base;
   };
   const dualFindings = [
-    { id: 'F1', category: 'actor-reporting', claim: 'Fixture Alpha targeted telecom networks on Windows Server 2012 R2 [R1].', confidence: 'moderate', gap: '' },
+    { id: 'F1', category: 'actor-reporting', actorScope: 'fixture-alpha', claim: 'Fixture Alpha targeted telecom networks on Windows Server 2012 R2 [R1].', confidence: 'moderate', gap: '' },
     { id: 'F2', category: 'taxonomy', claim: 'Fixture taxonomy label changed for indicator removal [R1].', confidence: 'high', gap: '' },
   ];
   const objBinding = [{ section: 'objectives', findingIds: ['F1'] }];
@@ -247,7 +248,7 @@ test('F-03: blocks untyped drafts, actor substitution, polarity reversal, ungrou
 
   // Reverse negation drop (finding is negative, proposed claim drops negation) -> REJECT
   assert.throws(() => parseResearch(makeDraft({
-    findings: [{ id: 'F1', category: 'actor-reporting', claim: 'Fixture Alpha never targeted hospitals [R1].', confidence: 'moderate', gap: '' }],
+    findings: [{ id: 'F1', category: 'actor-reporting', actorScope: 'fixture-alpha', claim: 'Fixture Alpha never targeted hospitals [R1].', confidence: 'moderate', gap: '' }],
     sectionBindings: objBinding,
     sections: { ...emptySections(), objectives: 'Fixture Alpha targeted hospitals [R1].' },
   }), jobId), /not demonstrably grounded/);
@@ -298,8 +299,8 @@ test('F-03: blocks untyped drafts, actor substitution, polarity reversal, ungrou
   // Multi-source section where second source only backs taxonomy -> REJECT
   const twoSrc = makeDraft({
     sources: [
-      { ref: 'R1', date: '2025-01-01', publisher: 'Fixture', title: 'Report 1', url: sourceUrl },
-      { ref: 'R2', date: '2025-01-02', publisher: 'MITRE', title: 'Release', url: sourceUrl },
+      { ref: 'R1', date: '2025-01-01', publisher: 'Fixture', title: 'Report 1', url: sourceUrl, locator: 'p. 1' },
+      { ref: 'R2', date: '2025-01-02', publisher: 'MITRE', title: 'Release', url: sourceUrl, locator: 'p. 2' },
     ],
     findings: [
       dualFindings[0],
@@ -339,6 +340,40 @@ test('F-03: blocks untyped drafts, actor substitution, polarity reversal, ungrou
   assert.equal(positive.sources[0].title, 'Advisory | R2');
   assert.ok(positive.sections.objectives.includes('Windows Server 2012 R2'));
   assert.equal(positive.findings[1].category, 'taxonomy');
+});
+
+test('Pass 3 F-03: enforces mandatory actorScope, speculation preservation, targeting relations, observed ATT&CK rules, and locator/excerpt provenance', () => {
+  const target = { id: 'fixture-alpha', primaryName: 'Fixture Alpha', aliases: [] };
+  const mk = (section, val, finding, sourceExtra = { locator: 'p. 3' }) => {
+    const base = completion();
+    base.output[1].content[0].text = JSON.stringify({
+      summary: 'Fixture Windows Server 2012 R2 [R1]',
+      cautions: [],
+      sections: { ...emptySections(), [section]: val },
+      sources: [{ ref: 'R1', date: '2025-01-01', publisher: 'Fixture', title: 'Report', url: sourceUrl, ...sourceExtra }],
+      findings: [{ id: 'F1', category: 'actor-reporting', confidence: 'moderate', gap: '', ...finding }],
+      sectionBindings: [{ section, findingIds: ['F1'] }],
+    });
+    return base;
+  };
+  // F03-X01 positive exact binding
+  assert.ok(parseResearch(mk('objectives', 'Fixture Alpha targeted telecom networks [R1].', { actorScope: 'fixture-alpha', claim: 'Fixture Alpha targeted telecom networks [R1].' }), jobId, { actor: target }).sections.objectives);
+  // F03-X02 omitted actorScope
+  assert.throws(() => parseResearch(mk('objectives', 'Fixture Beta targeted telecom networks [R1].', { claim: 'Fixture Beta targeted telecom networks [R1].' }), jobId, { actor: target }), /actorScope/);
+  // F03-X02 spoofed actorScope on foreign actor subject
+  assert.throws(() => parseResearch(mk('objectives', 'Fixture Beta targeted telecom networks [R1].', { actorScope: 'fixture-alpha', claim: 'Fixture Beta targeted telecom networks [R1].' }), jobId, { actor: target }), /different threat actor/);
+  // F03-X03 speculation prefix removal
+  assert.throws(() => parseResearch(mk('objectives', 'Fixture Alpha targeted telecom networks [R1].', { actorScope: 'fixture-alpha', claim: 'Researchers speculate that Fixture Alpha targeted telecom networks [R1].' }), jobId, { actor: target }), /not demonstrably grounded/);
+  // F03-X04 conference mention promoted to sector
+  assert.throws(() => parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: 'Fixture Alpha appeared at a telecom industry conference [R1].' }, { actorScope: 'fixture-alpha', claim: 'Fixture Alpha appeared at a telecom industry conference [R1].' }), jobId, { actor: target }), /established targeting relationship/);
+  // Positive targeting relation control
+  assert.ok(parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: 'Fixture Alpha targeted telecom networks [R1].' }, { actorScope: 'fixture-alpha', claim: 'Fixture Alpha targeted telecom networks [R1].' }), jobId, { actor: target }).sections.targeting);
+  // F03-X05 taxonomy example promoted to ATT&CK
+  assert.throws(() => parseResearch(mk('attack', [{ id: 'T1070', name: 'Indicator Removal', source: 'Fixture Alpha observed this technique [R1].', tactics: ['stealth'] }], { actorScope: 'fixture-alpha', claim: 'Fixture Alpha report discussed T1070 Indicator Removal as a taxonomy example [R1].' }), jobId, { actor: target }), /taxonomy examples are not eligible/);
+  // Positive observed ATT&CK control
+  assert.ok(parseResearch(mk('attack', [{ id: 'T1070', name: 'Indicator Removal', source: 'Fixture Alpha used T1070 Indicator Removal for stealth [R1].', tactics: ['stealth'] }], { actorScope: 'fixture-alpha', claim: 'Fixture Alpha used T1070 Indicator Removal for stealth [R1].' }), jobId, { actor: target }).sections.attack);
+  // F03-X06 missing locator and excerpt
+  assert.throws(() => parseResearch(mk('objectives', 'Fixture Alpha targeted telecom networks [R1].', { actorScope: 'fixture-alpha', claim: 'Fixture Alpha targeted telecom networks [R1].' }, {}), jobId, { actor: target }), /locator or excerpt/);
 });
 
 test('F-04: canonical 32-hex UUID namespaces prevent collisions across shared prefixes and deduplicate case variants', async () => {

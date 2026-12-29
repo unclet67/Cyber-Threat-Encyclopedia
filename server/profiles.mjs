@@ -107,6 +107,8 @@ function validateActorPayload(actor) {
         return `Campaign cites unknown source "${sr}".`;
     if (c.campaignId !== undefined && (typeof c.campaignId !== 'string' || !campaignIdRe.test(c.campaignId)))
       return 'Invalid campaignId format.';
+    if (c.isNew !== undefined && typeof c.isNew !== 'boolean')
+      return 'Invalid campaign isNew flag.';
     if (c.evidenceStatus !== undefined && !evidenceStatuses.has(c.evidenceStatus))
       return 'Invalid campaign evidenceStatus (expected pending, current, stale, or rejected).';
     if (c.evidenceReview !== undefined && (!c.evidenceReview || typeof c.evidenceReview !== 'object' || Array.isArray(c.evidenceReview)))

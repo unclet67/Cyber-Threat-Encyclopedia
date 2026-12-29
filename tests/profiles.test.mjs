@@ -135,6 +135,7 @@ test('F-01/F-02: authoritative server enforces anti-forgery, rename staleness, e
     implications: { jipoe: '', jcc2: '' },
     campaigns: [{
       campaignId: 'cmp-srv-01',
+      isNew: true,
       date: '2025-01',
       name: 'Original Campaign',
       summary: 'Text [S1]',
@@ -255,4 +256,81 @@ test('F-01/F-02: authoritative server enforces anti-forgery, rename staleness, e
     expectedRevision: deleted.actor._revision,
   }), db2, seed);
   assert.equal(tamperedHist.status, 400);
+});
+
+test('Pass 3 F-01/F-03: rejects unknown unmarked campaignId, assigns stable ID without evidence, and blocks actor-only review promotion', async () => {
+  const { computeCampaignContextVersion, computeCampaignEvidenceVersion } = await import('../lib/campaign-records.mjs');
+  const { createCampaignAssessmentDraft } = await import('../lib/campaign-assessment.mjs');
+  const db = database();
+  const base = {
+    ...actor,
+    id: 'synthetic-bp-test',
+    primaryName: 'Synthetic control actor',
+    sources: [{ ref: 'S1', title: 'Synthetic actor-level statement', publisher: 'Fixture', date: '2013-06-17', url: 'https://fixture.invalid/actor-only', locator: 'p. 1', provenance: { scope: 'actor-only', lineage: 'fixture' } }],
+    objectives: '', identification: { summary: '', firstObserved: '', notes: '' }, attribution: { sponsor: '', confidence: '', basis: '' },
+    targeting: { sectors: [], regions: [], notes: '' }, capabilities: { summary: '', software: [] }, attack: [],
+    diamond: { adversary: '', capability: '', infrastructure: '', victim: '' }, gaps: [], implications: { jipoe: '', jcc2: '' },
+    campaigns: [{
+      name: 'Synthetic case only', date: '2013', summary: 'Synthetic case fixture [S1]', sources: ['S1'],
+      evidence: [{ element: 'victim', text: 'Synthetic victim claim', excerpt: 'Actor-level sector interest only; no case or victim identified.', sourceRef: 'S1', scope: 'actor-only', campaignScope: 'actor-only', claimType: 'source_reported_fact' }],
+    }],
+  };
+
+  // BP-X01: save/reload actor-only evidence stays pending/unknown
+  const created = await (await handleProfiles(request('POST', { actor: base, expectedRevision: 0 }), db, seed)).json();
+  assert.equal(created.actor.campaigns[0].evidenceStatus, 'pending');
+  assert.equal(createCampaignAssessmentDraft(created.actor, 'Synthetic case only').diamond.victim.claims[0].classification, 'unknown');
+
+  // BP-X02: explicit version-bound approval of actor-only evidence must fail closed
+  const camp = created.actor.campaigns[0];
+  const badReview = await handleProfiles(request('PUT', {
+    action: 'review-campaign-evidence',
+    actorId: created.actor.id,
+    expectedRevision: created.actor._revision,
+    campaignId: camp.campaignId,
+    campaignName: camp.name,
+    expectedContextVersion: computeCampaignContextVersion(created.actor.id, camp, created.actor.sources),
+    expectedEvidenceVersion: computeCampaignEvidenceVersion(camp.evidence),
+    decision: 'approve', confirmFullSet: true, rationale: 'Synthetic exact-version review; actor-only scope.',
+  }), db, seed);
+  assert.equal(badReview.status, 400);
+  const reloadedAfterBad = (await (await handleProfiles(request('GET'), db, seed)).json()).actors.find(a => a.id === base.id);
+  assert.equal(createCampaignAssessmentDraft(reloadedAfterBad, 'Synthetic case only').diamond.victim.claims[0].classification, 'unknown');
+
+  // BP-X03: case-specific scoped evidence approves cleanly and remains non-publishable
+  const caseActor = structuredClone(reloadedAfterBad);
+  caseActor.sources[0].title = 'Synthetic case report';
+  caseActor.sources[0].provenance = { scope: 'campaign', lineage: 'fixture' };
+  caseActor.campaigns[0].evidence = [{ element: 'victim', text: 'Synthetic case identified the fixture victim.', excerpt: 'Synthetic case identified the fixture victim.', sourceRef: 'S1', scope: 'campaign', campaignScope: camp.campaignId, claimType: 'source_reported_fact' }];
+  const savedCase = await (await handleProfiles(request('PUT', { actor: caseActor, expectedRevision: caseActor._revision }), db, seed)).json();
+  const c2 = savedCase.actor.campaigns[0];
+  const okReview = await handleProfiles(request('PUT', {
+    action: 'review-campaign-evidence',
+    actorId: savedCase.actor.id,
+    expectedRevision: savedCase.actor._revision,
+    campaignId: c2.campaignId,
+    campaignName: c2.name,
+    expectedContextVersion: computeCampaignContextVersion(savedCase.actor.id, c2, savedCase.actor.sources),
+    expectedEvidenceVersion: computeCampaignEvidenceVersion(c2.evidence),
+    decision: 'approve', confirmFullSet: true, rationale: 'Synthetic case-specific data and source verified.',
+  }), db, seed);
+  assert.equal(okReview.status, 200);
+  const approvedActor = (await okReview.json()).actor;
+  const approvedDraft = createCampaignAssessmentDraft(approvedActor, 'Synthetic case only');
+  assert.equal(approvedDraft.diamond.victim.claims[0].classification, 'sourced_fact');
+  assert.equal(approvedDraft.publishable, false);
+
+  // F01-X01: arbitrary unknown ID on new name without isNew rejects with 400
+  const unknownId = structuredClone(approvedActor);
+  unknownId.campaigns.push({ name: 'Brand New Unmarked', date: '2014', summary: 'Fixture [S1]', sources: ['S1'], campaignId: 'cmp-0123456789abcdef' });
+  const badNew = await handleProfiles(request('PUT', { actor: unknownId, expectedRevision: approvedActor._revision }), db, seed);
+  assert.equal(badNew.status, 400);
+
+  // F01-X02: explicit isNew campaign without evidence receives a stable server-assigned ID
+  const withNew = structuredClone(approvedActor);
+  withNew.campaigns.push({ name: 'New Without Evidence', date: '2014', summary: 'Fixture [S1]', sources: ['S1'], isNew: true });
+  const okNew = await handleProfiles(request('PUT', { actor: withNew, expectedRevision: approvedActor._revision }), db, seed);
+  assert.equal(okNew.status, 200);
+  const newCamp = (await okNew.json()).actor.campaigns.find(c => c.name === 'New Without Evidence');
+  assert.match(newCamp.campaignId, /^cmp-[0-9a-f]{16}$/);
 });

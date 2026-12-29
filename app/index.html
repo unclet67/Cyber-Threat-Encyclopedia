@@ -234,7 +234,7 @@ import { campaignTimeline } from "./lib/campaign-timeline.mjs";
 import { compareActors } from "./lib/actor-comparison.mjs";
 import { analyzeIntelligenceGaps } from "./lib/intelligence-gaps.mjs";
 import { createCampaignAssessmentDraft } from "./lib/campaign-assessment.mjs";
-import { intelligenceSources, MONITOR_ACTIONS, monitorReview, intelligenceChanges, stageIntelligence, findCitationConflicts } from "./lib/intelligence-update.mjs";
+import { intelligenceSources, MONITOR_ACTIONS, monitorReview, intelligenceChanges, stageIntelligence, findCitationConflicts, validateResearchGrounding, CITATION_REF_RE } from "./lib/intelligence-update.mjs";
 (() => {
 "use strict";
 const COUNTRIES = {CN:"China", RU:"Russia", IR:"Iran", KP:"North Korea", FIN:"Financially motivated", DEV:"Groups in development", PSOA:"Private-sector offensive actors", OTH:"Other nations & networks"};
@@ -708,7 +708,7 @@ function renderEdit(){
           h("div",{class:"edit-head"}, h("strong",{},"Campaign evidence (for Diamond assessments)"), h("button",{class:"btn sm",type:"button",onclick:()=>{ item.evidence.push({element:"adversary",sourceRef:"",text:"",excerpt:""}); drawEv(); }},"+ Add evidence")),
           evWrap));
     },
-    ()=>({campaignId:"cmp-"+(globalThis.crypto?.randomUUID?.()||Date.now().toString(16)),originName:"",isNew:true,date:"",name:"",sources:"",summary:"",evidence:[]}));
+    ()=>({campaignId:"",originName:"",isNew:true,date:"",name:"",sources:"",summary:"",evidence:[]}));
 
   const sourcesEditor = makeListEditor("+ Add source", editDraft.sources, "No sources added.",
     (item, idx, remove)=>h("div",{class:"edit-card"},
@@ -1007,7 +1007,15 @@ function renderResearch(){
   if(stale)panel.append(h("p",{role:"alert"},"The profile revision changed. Start fresh research to apply changes."));
   if(!suggestions.length)panel.append(h("p",{},"No changed sections to review."));
   for(const [key,label] of suggestions){
-    panel.append(h("fieldset",{class:"fs"},h("legend",{},label),h("label",{},h("input",{type:"checkbox",disabled:stale||!!current.pending||!hasTypedBindings,checked:current.selected.has(key),onchange:e=>{
+    let sectionError="";
+    if(hasTypedBindings){
+      try{validateResearchGrounding(draft,{actor:a,sectionsToCheck:[key],refPattern:CITATION_REF_RE});}
+      catch(error){sectionError=error.message;current.selected.delete(key);}
+    }
+    const blocked=stale||!!current.pending||!hasTypedBindings||!!sectionError;
+    panel.append(h("fieldset",{class:"fs"},h("legend",{},label),
+      sectionError?h("p",{class:"msg err",role:"alert"},"Withheld (insufficiently evidenced / review-only): "+sectionError):null,
+      h("label",{},h("input",{type:"checkbox",disabled:blocked,checked:!sectionError&&current.selected.has(key),onchange:e=>{
       if(e.target.checked)current.selected.add(key);else current.selected.delete(key);
       document.getElementById("review-intelligence").disabled=!current.selected.size;
     }})," Select this replacement"),
