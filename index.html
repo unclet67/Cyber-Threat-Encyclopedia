@@ -229,7 +229,7 @@ footer{max-width:1240px;margin:0 auto;padding-block:0 80px;color:var(--muted);fo
 
 <script type="module">
 import { compareEntry, actorNames, entryNames, normalizeName } from "./lib/galaxy.mjs";
-import { mergeCampaignEdits, computeCampaignContextVersion, computeCampaignEvidenceVersion, isValidEvidenceReview } from "./lib/campaign-records.mjs";
+import { mergeCampaignEdits, computeCampaignContextVersion, computeCampaignEvidenceVersion, isValidEvidenceReview, validateCampaignEvidenceItem } from "./lib/campaign-records.mjs";
 import { generateReport } from "./lib/report.mjs";
 import { campaignTimeline } from "./lib/campaign-timeline.mjs";
 import { compareActors } from "./lib/actor-comparison.mjs";
@@ -691,6 +691,9 @@ function renderEdit(){
             h("div",{class:"grid2"},
               EField("Diamond element", ev.element, v=>ev.element=v, {select:DIAMOND_ELEMENTS.map(el=>[el,el[0].toUpperCase()+el.slice(1)])}),
               EField("Source ref", ev.sourceRef, v=>ev.sourceRef=v, {placeholder:"e.g. S1 (must be listed above)"})),
+            h("div",{class:"grid2"},
+              EField("Evidence scope", ev.scope||"", v=>ev.scope=v, {select:[["","Unset (ineligible / review-only)"],["campaign","Campaign-specific"],["actor-only","Actor-only lead (ineligible)"]]}),
+              EField("Locator (optional override)", ev.locator||"", v=>ev.locator=v, {placeholder:"e.g. p. 3, para 2 (or source locator)"})),
             EField("Claim text", ev.text, v=>ev.text=v, {area:true, rows:2, placeholder:"Campaign-specific fact grounded in the excerpt."}),
             EField("Source excerpt", ev.excerpt, v=>ev.excerpt=v, {area:true, rows:2, placeholder:"Quoted or closely paraphrased passage from the cited source."}))));
       };
@@ -803,7 +806,19 @@ async function save(msg){
       name:s(c.name),
       summary:s(c.summary),
       sources:String(c.sources||"").split(",").map(x=>x.trim()).filter(Boolean),
-      evidence:arr(c.evidence).map(e=>({...e, element:s(e.element), sourceRef:s(e.sourceRef), text:s(e.text), excerpt:s(e.excerpt)})).filter(e=>e.sourceRef||e.text||e.excerpt),
+      evidence:arr(c.evidence).map(e=>{
+        const nextEv={...e, element:s(e.element), sourceRef:s(e.sourceRef), text:s(e.text), excerpt:s(e.excerpt)};
+        const scopeVal=s(e.scope);
+        if (scopeVal) nextEv.scope=scopeVal; else delete nextEv.scope;
+        const locVal=s(e.locator);
+        if (locVal) nextEv.locator=locVal; else delete nextEv.locator;
+        if (scopeVal==="campaign" && s(c.campaignId)) {
+          if (!s(nextEv.campaignScope)) nextEv.campaignScope=s(c.campaignId);
+          if (!s(nextEv.actorScope)) nextEv.actorScope=id;
+          if (!s(nextEv.claimType)) nextEv.claimType="source_reported_fact";
+        }
+        return nextEv;
+      }).filter(e=>e.sourceRef||e.text||e.excerpt),
     };
     if (!next.campaignId) delete next.campaignId;
     if (!next.originName) delete next.originName;
@@ -1132,10 +1147,21 @@ function renderAssessments(){
  if(!campaigns.length)app.append(RR('Add a documented campaign with dated sources before generating an assessment.'));
  if(state.error)app.append(h('p',{role:'alert',class:'msg err'},state.error));
  if(selectedCamp&&selectedEv.length){
+  const srcMatches=(ref)=>arr(a.sources).filter(s=>String(s?.ref||"").trim()===String(ref||"").trim());
+  const evChecks=selectedEv.map(ev=>{
+   const ms=srcMatches(ev?.sourceRef);
+   return ms.length===1?validateCampaignEvidenceItem(a,selectedCamp,ev,ms[0]):{ok:false,code:'invalid_source',reason:`Evidence source "${ev?.sourceRef||""}" is missing or ambiguous.`};
+  });
+  const ineligibleCount=evChecks.filter(ch=>!ch.ok).length;
   const reviewCard=h('section',{class:'card'},
    h('h3',{},`Campaign evidence lifecycle · ${selectedStatus.toUpperCase()}`),
    h('p',{class:'note'},`Context ${selectedCtx} · Evidence ${selectedEvVer} · ${selectedEv.length} item(s)`+(selectedCamp.evidenceReview?` · Last review: ${selectedCamp.evidenceReview.status} by ${selectedCamp.evidenceReview.reviewer} at ${selectedCamp.evidenceReview.reviewedAt}`:'')),
-   h('ul',{class:'tight'},selectedEv.map(ev=>h('li',{},h('strong',{},ev.element.toUpperCase()+' · ['+ev.sourceRef+'] '),ev.text,h('p',{class:'note'},ev.excerpt)))));
+   ineligibleCount?h('p',{class:'msg err',role:'alert'},`${ineligibleCount} item(s) are ineligible for campaign approval and remain unknown until corrected (explicit campaign scope, exact campaignId, locator, and excerpt support required).`):null,
+   h('ul',{class:'tight'},selectedEv.map((ev,i)=>h('li',{},
+    h('strong',{},ev.element.toUpperCase()+' · ['+ev.sourceRef+']'+(ev.scope?' · scope: '+ev.scope:' · scope: unset')+' '),
+    ev.text,
+    h('p',{class:'note'},ev.excerpt),
+    !evChecks[i].ok?h('p',{class:'msg err',role:'alert'},'Ineligible for campaign approval: '+evChecks[i].reason):null))));
   if(siteMode&&S.admin&&!selectedValid){
    reviewCard.append(
     h('div',{class:'edit-ev'},

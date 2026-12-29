@@ -9,12 +9,12 @@ import {
 } from '../lib/campaign-records.mjs';
 
 const baseSources = [
-  { ref: 'S1', title: 'Report One', publisher: 'CISA', url: 'https://example.invalid/s1', date: '2025-01-01' },
+  { ref: 'S1', title: 'Report One', publisher: 'CISA', url: 'https://example.invalid/s1', date: '2025-01-01', locator: 'p. 1', provenance: { scope: 'campaign', lineage: 'fixture' } },
   { ref: 'S2', title: 'Report Two', publisher: 'MSFT', url: 'https://example.invalid/s2', date: '2025-02-01' },
 ];
 const baseEvidence = [
-  { element: 'victim', text: 'Telecom operators', excerpt: 'Targeted telecom operators.', sourceRef: 'S1' },
-  { element: 'infrastructure', text: 'SOHO routers', excerpt: 'Compromised SOHO routers.', sourceRef: 'S1' },
+  { element: 'victim', text: 'Targeted telecom operators.', excerpt: 'Targeted telecom operators.', sourceRef: 'S1', scope: 'campaign', campaignScope: 'cmp-0001', actorScope: 'synthetic-actor', claimType: 'source_reported_fact' },
+  { element: 'infrastructure', text: 'Compromised SOHO routers.', excerpt: 'Compromised SOHO routers.', sourceRef: 'S1', scope: 'campaign', campaignScope: 'cmp-0001', actorScope: 'synthetic-actor', claimType: 'source_reported_fact' },
 ];
 const baseActor = () => ({
   id: 'synthetic-actor',
@@ -358,9 +358,95 @@ test('Pass 3 F-01/F-03: rejects unknown unmarked campaignId, assigns stable ID w
   const caseScoped = baseActor();
   caseScoped.sources[0].provenance = { scope: 'campaign', lineage: 'fixture' };
   caseScoped.campaigns[0].evidence = [{
-    element: 'victim', text: 'Case victim confirmed.', excerpt: 'Report identified the case victim.',
+    element: 'victim', text: 'Report identified the case victim.', excerpt: 'Report identified the case victim.',
     sourceRef: 'S1', scope: 'campaign', campaignScope: caseScoped.campaigns[0].campaignId,
   }];
   const approvedCase = approve(caseScoped);
   assert.equal(approvedCase.campaigns[0].evidenceStatus, 'current');
+});
+
+test('Pass 4 F-03: enforces explicit campaign scope, locator, claim-to-excerpt support, negation/contraction/hedge guards, passive interest, and foreign-actor checks', async () => {
+  const { validateCampaignEvidenceItem } = await import('../lib/campaign-records.mjs');
+  const mkActor = (primaryName = 'Synthetic Fixture Actor') => ({
+    id: 'synthetic-bp-review',
+    primaryName,
+    aliases: [],
+    sources: [{ ref: 'S1', title: 'Synthetic case report', publisher: 'Fixture', date: '2025-01-01', url: 'https://fixture.invalid/report', locator: 'p. 3', provenance: { scope: 'campaign', lineage: 'synthetic' } }],
+    campaigns: [{ campaignId: 'cmp-case-01', name: 'Synthetic case', date: '2025', summary: 'Case [S1]', sources: ['S1'], evidence: [] }],
+  });
+  const baseItem = (overrides = {}) => ({
+    element: 'victim',
+    text: 'Synthetic Fixture Actor accessed Fixture Hospital in the synthetic case.',
+    excerpt: 'Synthetic Fixture Actor accessed Fixture Hospital in the synthetic case.',
+    sourceRef: 'S1',
+    scope: 'campaign',
+    campaignScope: 'cmp-case-01',
+    actorScope: 'synthetic-bp-review',
+    claimType: 'source_reported_fact',
+    ...overrides,
+  });
+
+  // F03-Y01 positive exact scoped case review
+  const a1 = mkActor();
+  assert.equal(validateCampaignEvidenceItem(a1, a1.campaigns[0], baseItem(), a1.sources[0]).ok, true);
+
+  // Valid short contiguous entity extraction bound to positive victim predicate
+  assert.equal(validateCampaignEvidenceItem(a1, a1.campaigns[0], baseItem({
+    text: 'Telecom operators',
+    excerpt: 'Targeted telecom operators.',
+  }), a1.sources[0]).ok, true);
+
+  // F03-Y02 direct contradiction
+  const y02 = validateCampaignEvidenceItem(a1, a1.campaigns[0], baseItem({
+    text: 'Synthetic Fixture Actor compromised Fixture Hospital.',
+    excerpt: 'Synthetic Fixture Actor targeted Fixture Hospital but did not compromise it.',
+  }), a1.sources[0]);
+  assert.equal(y02.ok, false);
+
+  // Equivalent contraction, hedge, and unsuccessful attempt contradictions
+  for (const ex of [
+    "Synthetic Fixture Actor targeted Fixture Hospital but didn't compromise it.",
+    'Synthetic Fixture Actor may have compromised Fixture Hospital.',
+    'Synthetic Fixture Actor attempted to compromise Fixture Hospital without success.',
+    'Synthetic Fixture Actor targeted Fixture Hospital. However, researchers could not confirm compromise.',
+  ]) {
+    const res = validateCampaignEvidenceItem(a1, a1.campaigns[0], baseItem({
+      text: 'Synthetic Fixture Actor compromised Fixture Hospital.',
+      excerpt: ex,
+    }), a1.sources[0]);
+    assert.equal(res.ok, false, `Expected reject for excerpt: ${ex}`);
+  }
+
+  // F03-Y03 omitted scope on actor-only healthcare interest
+  const y03 = validateCampaignEvidenceItem(a1, a1.campaigns[0], {
+    element: 'victim',
+    text: 'Synthetic Fixture Actor compromised Fixture Hospital in the synthetic case.',
+    excerpt: 'Synthetic Fixture Actor is interested in healthcare organizations.',
+    sourceRef: 'S1',
+  }, a1.sources[0]);
+  assert.equal(y03.ok, false);
+
+  // Verbatim passive interest even with forged campaign scope
+  const forgedInterest = validateCampaignEvidenceItem(a1, a1.campaigns[0], baseItem({
+    text: 'Synthetic Fixture Actor is interested in healthcare organizations.',
+    excerpt: 'Synthetic Fixture Actor is interested in healthcare organizations.',
+  }), a1.sources[0]);
+  assert.equal(forgedInterest.ok, false);
+  assert.equal(forgedInterest.code, 'actor_interest_only');
+
+  // Wrong campaignScope (campaign name instead of ID, or foreign ID)
+  assert.equal(validateCampaignEvidenceItem(a1, a1.campaigns[0], baseItem({ campaignScope: 'Synthetic case' }), a1.sources[0]).ok, false);
+  assert.equal(validateCampaignEvidenceItem(a1, a1.campaigns[0], baseItem({ campaignScope: 'cmp-other-99' }), a1.sources[0]).ok, false);
+  // Wrong actorScope
+  assert.equal(validateCampaignEvidenceItem(a1, a1.campaigns[0], baseItem({ actorScope: 'fixture-beta' }), a1.sources[0]).ok, false);
+  // Missing locator on both source and item
+  const noLocSource = { ...a1.sources[0] };
+  delete noLocSource.locator;
+  assert.equal(validateCampaignEvidenceItem(a1, a1.campaigns[0], baseItem(), noLocSource).ok, false);
+  assert.equal(validateCampaignEvidenceItem(a1, a1.campaigns[0], baseItem({ locator: 'p. 7' }), noLocSource).ok, true);
+  // Foreign actor in excerpt
+  assert.equal(validateCampaignEvidenceItem(a1, a1.campaigns[0], baseItem({
+    text: 'Shadow Viper accessed Fixture Hospital.',
+    excerpt: 'Shadow Viper accessed Fixture Hospital.',
+  }), a1.sources[0]).ok, false);
 });

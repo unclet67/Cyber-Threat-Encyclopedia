@@ -123,7 +123,7 @@ test('F-01/F-02: authoritative server enforces anti-forgery, rename staleness, e
   const db2 = database();
   const base = {
     ...actor,
-    sources: [{ ref: 'S1', title: 'Report | Part 2', publisher: 'Pub', date: '2025-01-01', url: 'https://ok.test/r1' }],
+    sources: [{ ref: 'S1', title: 'Report | Part 2', publisher: 'Pub', date: '2025-01-01', url: 'https://ok.test/r1', locator: 'p. 1', provenance: { scope: 'campaign', lineage: 'fixture' } }],
     objectives: 'Obj [S1]',
     identification: { summary: 'Sum [S1]', firstObserved: '2024', notes: '' },
     attribution: { sponsor: '', confidence: '', basis: '' },
@@ -140,7 +140,7 @@ test('F-01/F-02: authoritative server enforces anti-forgery, rename staleness, e
       name: 'Original Campaign',
       summary: 'Text [S1]',
       sources: ['S1'],
-      evidence: [{ element: 'victim', text: 'Telecom sector', excerpt: 'Targeted telecoms.', sourceRef: 'S1' }],
+      evidence: [{ element: 'victim', text: 'Targeted telecoms.', excerpt: 'Targeted telecoms.', sourceRef: 'S1', scope: 'campaign', actorScope: actor.id, claimType: 'source_reported_fact' }],
     }],
   };
 
@@ -158,14 +158,19 @@ test('F-01/F-02: authoritative server enforces anti-forgery, rename staleness, e
   const save1 = await (await handleProfiles(request('PUT', { actor: base, expectedRevision: 0 }), db2, seed)).json();
   assert.equal(save1.actor.campaigns[0].evidenceStatus, 'pending');
 
+  // Bind campaignScope to server-assigned campaignId before explicit approval
+  const boundActor = structuredClone(save1.actor);
+  boundActor.campaigns[0].evidence[0].campaignScope = boundActor.campaigns[0].campaignId;
+  const saveBound = await (await handleProfiles(request('PUT', { actor: boundActor, expectedRevision: save1.actor._revision }), db2, seed)).json();
+
   // Review endpoint enforces auth/origin/revision/version
-  const camp1 = save1.actor.campaigns[0];
-  const ctx1 = computeCampaignContextVersion(actor.id, camp1, save1.actor.sources);
+  const camp1 = saveBound.actor.campaigns[0];
+  const ctx1 = computeCampaignContextVersion(actor.id, camp1, saveBound.actor.sources);
   const ev1 = computeCampaignEvidenceVersion(camp1.evidence);
   const reviewBody = {
     action: 'review-campaign-evidence',
     actorId: actor.id,
-    expectedRevision: 1,
+    expectedRevision: saveBound.actor._revision,
     campaignId: camp1.campaignId,
     campaignName: camp1.name,
     expectedContextVersion: ctx1,
@@ -333,4 +338,69 @@ test('Pass 3 F-01/F-03: rejects unknown unmarked campaignId, assigns stable ID w
   assert.equal(okNew.status, 200);
   const newCamp = (await okNew.json()).actor.campaigns.find(c => c.name === 'New Without Evidence');
   assert.match(newCamp.campaignId, /^cmp-[0-9a-f]{16}$/);
+});
+
+test('Pass 4 F-03: authoritative review blocks F03-Y02 contradiction and F03-Y03 omitted-scope actor-only evidence while preserving F03-Y01 and reject flow', async () => {
+  const { computeCampaignContextVersion, computeCampaignEvidenceVersion } = await import('../lib/campaign-records.mjs');
+  const { createCampaignAssessmentDraft } = await import('../lib/campaign-assessment.mjs');
+
+  async function runCase(text, excerpt, explicit) {
+    const db = database();
+    const a = structuredClone(actor);
+    a.id = 'synthetic-bp-review';
+    a.primaryName = 'Synthetic Fixture Actor';
+    a.sources = [{ ref: 'S1', title: 'Synthetic case report', publisher: 'Fixture', date: '2025-01-01', url: 'https://fixture.invalid/report', locator: 'p. 3', ...(explicit ? { provenance: { scope: 'campaign', lineage: 'synthetic' } } : {}) }];
+    a.objectives = ''; a.identification = { summary: '', firstObserved: '', notes: '' }; a.attribution = { sponsor: '', confidence: '', basis: '' };
+    a.targeting = { sectors: [], regions: [], notes: '' }; a.capabilities = { summary: '', software: [] }; a.attack = [];
+    a.diamond = { adversary: '', capability: '', infrastructure: '', victim: '' }; a.gaps = []; a.implications = { jipoe: '', jcc2: '' };
+    a.campaigns = [{ name: 'Synthetic case', date: '2025', summary: 'Synthetic case fixture [S1]', sources: ['S1'], isNew: true }];
+
+    const created = await handleProfiles(request('POST', { actor: a, expectedRevision: 0 }), db, seed);
+    assert.equal(created.status, 200);
+    let live = (await created.json()).actor;
+    const c = live.campaigns[0];
+    c.evidence = [{ element: 'victim', text, excerpt, sourceRef: 'S1', ...(explicit ? { scope: 'campaign', campaignScope: c.campaignId, actorScope: live.id, claimType: 'source_reported_fact' } : {}) }];
+    const saved = await handleProfiles(request('PUT', { actor: live, expectedRevision: live._revision }), db, seed);
+    assert.equal(saved.status, 200);
+    live = (await (await handleProfiles(request('GET'), db, seed)).json()).actors.find(x => x.id === a.id);
+    const camp = live.campaigns[0];
+    const reviewPayload = {
+      action: 'review-campaign-evidence',
+      actorId: live.id,
+      expectedRevision: live._revision,
+      campaignId: camp.campaignId,
+      campaignName: camp.name,
+      expectedContextVersion: computeCampaignContextVersion(live.id, camp, live.sources),
+      expectedEvidenceVersion: computeCampaignEvidenceVersion(camp.evidence),
+      decision: 'approve', confirmFullSet: true, rationale: 'Synthetic authoritative review test.',
+    };
+    const revResp = await handleProfiles(request('PUT', reviewPayload), db, seed);
+    const after = (await (await handleProfiles(request('GET'), db, seed)).json()).actors.find(x => x.id === a.id);
+    const draft = createCampaignAssessmentDraft(after, after.campaigns[0].name);
+    return { status: revResp.status, state: after.campaigns[0].evidenceStatus, claim: draft.diamond.victim.claims[0], publishable: draft.publishable, db, after, reviewPayload };
+  }
+
+  // F03-Y01 positive control
+  const y01 = await runCase('Synthetic Fixture Actor accessed Fixture Hospital in the synthetic case.', 'Synthetic Fixture Actor accessed Fixture Hospital in the synthetic case.', true);
+  assert.equal(y01.status, 200);
+  assert.equal(y01.claim.classification, 'sourced_fact');
+  assert.equal(y01.publishable, false);
+
+  // F03-Y02 contradiction -> rejected with 400, remains pending/unknown, reject decision still allowed
+  const y02 = await runCase('Synthetic Fixture Actor compromised Fixture Hospital.', 'Synthetic Fixture Actor targeted Fixture Hospital but did not compromise it.', true);
+  assert.equal(y02.status, 400);
+  assert.equal(y02.state, 'pending');
+  assert.equal(y02.claim.classification, 'unknown');
+  assert.equal(y02.publishable, false);
+  const y02Rej = await handleProfiles(request('PUT', { ...y02.reviewPayload, decision: 'reject', confirmFullSet: false, rationale: 'Contradicted by excerpt.' }), y02.db, seed);
+  assert.equal(y02Rej.status, 200);
+  const y02AfterRej = (await y02Rej.json()).actor;
+  assert.equal(y02AfterRej.campaigns[0].evidenceStatus, 'rejected');
+
+  // F03-Y03 omitted scope -> rejected with 400, remains pending/unknown
+  const y03 = await runCase('Synthetic Fixture Actor compromised Fixture Hospital in the synthetic case.', 'Synthetic Fixture Actor is interested in healthcare organizations.', false);
+  assert.equal(y03.status, 400);
+  assert.equal(y03.state, 'pending');
+  assert.equal(y03.claim.classification, 'unknown');
+  assert.equal(y03.publishable, false);
 });

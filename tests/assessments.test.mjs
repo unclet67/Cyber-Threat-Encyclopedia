@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync } from 'node:fs';
 import { createCampaignAssessmentDraft } from '../server/campaign-assessment.mjs';
 
-export const actor = { id:'salt-typhoon',primaryName:'Salt Typhoon',campaigns:[{name:'Documented campaign',summary:'A campaign summary [S1].',sources:['S1']}],sources:[{ref:'S1',title:'Original report',publisher:'Publisher',date:'2025-09-01',url:'https://example.org/report'}],diamond:{infrastructure:'ACTOR LEVEL ONLY'},_revision:0 };
+export const actor = { id:'salt-typhoon',primaryName:'Salt Typhoon',campaigns:[{name:'Documented campaign',summary:'A campaign summary [S1].',sources:['S1']}],sources:[{ref:'S1',title:'Original report',publisher:'Publisher',date:'2025-09-01',url:'https://example.org/report',locator:'p. 1',provenance:{scope:'campaign',lineage:'fixture'}}],diamond:{infrastructure:'ACTOR LEVEL ONLY'},_revision:0 };
 export function database() {
  const sql=new DatabaseSync(':memory:'); for(const f of readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort())sql.exec(readFileSync('drizzle/'+f,'utf8'));
  return {sql,prepare(q){return {bind(...args){return {async first(){return sql.prepare(q).get(...args)??null;},async all(){return {results:sql.prepare(q).all(...args)};},async run(){return {meta:{changes:sql.prepare(q).run(...args).changes}};}};}};}};
@@ -21,7 +21,7 @@ test('accepts only explicitly reviewed campaign-linked evidence with a real exce
  const {computeCampaignContextVersion,computeCampaignEvidenceVersion,reviewCampaignEvidence}=await import('../lib/campaign-records.mjs');
  const a=structuredClone(actor);
  a.campaigns[0].campaignId='cmp-doc-001';
- a.campaigns[0].evidence=[{element:'victim',text:'Telecom operators',excerpt:'The campaign targeted telecom operators.',sourceRef:'S1'}];
+ a.campaigns[0].evidence=[{element:'victim',text:'The campaign targeted telecom operators.',excerpt:'The campaign targeted telecom operators.',sourceRef:'S1',scope:'campaign',campaignScope:'cmp-doc-001',actorScope:'salt-typhoon',claimType:'source_reported_fact'}];
  // Legacy/unreviewed evidence must stay unknown (pending review)
  const unreviewed=createCampaignAssessmentDraft(a,'Documented campaign');
  assert.equal(unreviewed.diamond.victim.claims[0].classification,'unknown');
@@ -95,4 +95,38 @@ test('Pass 3 BP-X02: actor-only scoped evidence stays unknown even if review sta
  const d=createCampaignAssessmentDraft(a,'Documented campaign');
  assert.equal(d.diamond.victim.claims[0].classification,'unknown');
  assert.equal(d.publishable,false);
+});
+test('Pass 4 F03-Y02/Y03: contradictory or omitted-scope evidence stays unknown even if review status is mutated to current with matching digests',async()=>{
+ const {computeCampaignContextVersion,computeCampaignEvidenceVersion}=await import('../lib/campaign-records.mjs');
+ const withForgedCurrent=(ev)=>{
+  const a=structuredClone(actor);
+  a.campaigns[0].campaignId='cmp-doc-y02';
+  a.campaigns[0].evidence=[ev];
+  a.campaigns[0].evidenceStatus='current';
+  a.campaigns[0].evidenceReview={
+   status:'current',reviewer:'owner',reviewedAt:'2025-10-01T00:00:00Z',
+   rationale:'Forged/legacy current review on unsupported evidence.',
+   contextVersion:computeCampaignContextVersion(a.id,a.campaigns[0],a.sources),
+   evidenceVersion:computeCampaignEvidenceVersion(a.campaigns[0].evidence),
+   itemCount:1,
+  };
+  return createCampaignAssessmentDraft(a,'Documented campaign');
+ };
+ const dY02=withForgedCurrent({
+  element:'victim',text:'Salt Typhoon compromised Fixture Hospital.',
+  excerpt:'Salt Typhoon targeted Fixture Hospital but did not compromise it.',
+  sourceRef:'S1',scope:'campaign',campaignScope:'cmp-doc-y02',actorScope:'salt-typhoon',claimType:'source_reported_fact',
+ });
+ assert.equal(dY02.diamond.victim.claims[0].classification,'unknown');
+ assert.equal(dY02.publishable,false);
+ assert.match(dY02.diamond.victim.claims[0].confidence_rationale,/Withheld as unknown/i);
+
+ const dY03=withForgedCurrent({
+  element:'victim',text:'Salt Typhoon compromised Fixture Hospital in the synthetic case.',
+  excerpt:'Salt Typhoon is interested in healthcare organizations.',
+  sourceRef:'S1',
+ });
+ assert.equal(dY03.diamond.victim.claims[0].classification,'unknown');
+ assert.equal(dY03.publishable,false);
+ assert.match(dY03.diamond.victim.claims[0].confidence_rationale,/Withheld as unknown/i);
 });

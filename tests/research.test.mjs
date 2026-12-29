@@ -409,3 +409,97 @@ test('F-04: canonical 32-hex UUID namespaces prevent collisions across shared pr
   assert.notEqual(p1.sources[0].ref, p2.sources[0].ref);
   assert.equal(p2.sources[0].ref, 'R-a1234567999949998999999999999999-1');
 });
+
+test('Pass 4 F-03: blocks foreign co-mention, contextual sector after valid predicate, publication/detection date onset misuse, and preserves Y06 & positive onset/compound controls', async () => {
+  const target = { id: 'fixture-alpha', primaryName: 'Fixture Alpha', aliases: [] };
+  const alphaSnap = { actors: [target], scenarios: [] };
+  const mk = (section, val, claim, extra = {}) => {
+    const base = completion();
+    base.output[1].content[0].text = JSON.stringify({
+      summary: 'Fixture Windows Server 2012 R2 [R1]',
+      cautions: [],
+      sections: { ...emptySections(), [section]: val },
+      sources: [{ ref: 'R1', date: '2025-01-01', publisher: 'Fixture', title: 'Report', url: sourceUrl, locator: 'p. 3' }],
+      findings: [{ id: 'F1', category: 'actor-reporting', actorScope: 'fixture-alpha', claim, confidence: 'moderate', gap: '', ...extra }],
+      sectionBindings: [{ section, findingIds: ['F1'] }],
+    });
+    return base;
+  };
+
+  // F03-Y04 co-mention foreign actor as targeting subject
+  const y04Claim = 'Fixture Beta targeted telecom networks while Fixture Alpha attended a meeting [R1].';
+  assert.throws(() => parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: y04Claim }, y04Claim), jobId, { actor: target }), /different threat actor|targeting relationship/);
+
+  // Co-mention foreign actor without shared prefix
+  const viperClaim = 'Shadow Viper targeted telecom networks while Fixture Alpha attended a meeting [R1].';
+  assert.throws(() => parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: viperClaim }, viperClaim), jobId, { actor: target }), /different threat actor|targeting relationship/);
+
+  // Passive foreign actor
+  const passiveBad = 'Telecom networks were targeted by Fixture Beta while Fixture Alpha was inactive [R1].';
+  assert.throws(() => parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: passiveBad }, passiveBad), jobId, { actor: target }), /different threat actor|targeting relationship/);
+
+  // Multi-actor ambiguity
+  const disjClaim = 'Fixture Alpha or Fixture Beta targeted telecom networks [R1].';
+  assert.throws(() => parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: disjClaim }, disjClaim), jobId, { actor: target }), /different threat actor|targeting relationship/);
+
+  // F03-Y05 contextual sector after valid targeting predicate
+  const y05Claim = 'Fixture Alpha targeted energy networks and met telecom vendors [R1].';
+  assert.throws(() => parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: y05Claim }, y05Claim), jobId, { actor: target }), /targeting relationship/);
+  for (const badCtx of [
+    'Fixture Alpha targeted energy networks and spoke with telecom executives [R1].',
+    'Fixture Alpha targeted energy networks after visiting telecom suppliers [R1].',
+    'Fixture Alpha targeted energy networks using telecom hardware [R1].',
+  ]) {
+    assert.throws(() => parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: badCtx }, badCtx), jobId, { actor: target }), /targeting relationship/, `Expected reject: ${badCtx}`);
+  }
+
+  // F03-Y06 positive targeting + compound + passive controls
+  const y06Claim = 'Fixture Alpha targeted telecom networks [R1].';
+  assert.ok(parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: y06Claim }, y06Claim), jobId, { actor: target }).sections.targeting);
+  const comp1 = 'Fixture Alpha targeted energy and telecom networks [R1].';
+  assert.ok(parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: comp1 }, comp1), jobId, { actor: target }).sections.targeting);
+  const comp2 = 'Fixture Alpha targeted energy networks and compromised telecom vendors [R1].';
+  assert.ok(parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: comp2 }, comp2), jobId, { actor: target }).sections.targeting);
+  const passOk = 'Telecom networks were targeted by Fixture Alpha [R1].';
+  assert.ok(parseResearch(mk('targeting', { sectors: ['Telecom'], regions: [], notes: passOk }, passOk), jobId, { actor: target }).sections.targeting);
+
+  // F03-Y07 publication date misclassified as firstObserved
+  const y07Claim = 'The report on Fixture Alpha was published in 2025 [R1].';
+  assert.throws(() => parseResearch(mk('identification', { summary: y07Claim, firstObserved: '2025', notes: '' }, y07Claim), jobId, { actor: target }), /onset|first-observed/);
+
+  // Separate publication and onset dates in same sentence
+  const dualClaim = 'A 2025 report stated that Fixture Alpha was first observed operating in 2021 [R1].';
+  assert.throws(() => parseResearch(mk('identification', { summary: dualClaim, firstObserved: '2025', notes: '' }, dualClaim), jobId, { actor: target }), /onset|first-observed/);
+  assert.equal(parseResearch(mk('identification', { summary: dualClaim, firstObserved: '2021', notes: '' }, dualClaim), jobId, { actor: target }).sections.identification.firstObserved, '2021');
+  assert.throws(() => parseResearch(mk('identification', { summary: dualClaim, firstObserved: '2021-01-01', notes: '' }, dualClaim), jobId, { actor: target }), /onset|first-observed/);
+
+  // Detection-only date cannot establish firstObserved
+  const detClaim = 'The intrusion by Fixture Alpha was detected in 2024 [R1].';
+  assert.throws(() => parseResearch(mk('identification', { summary: detClaim, firstObserved: '2024', notes: '' }, detClaim), jobId, { actor: target }), /onset|first-observed/);
+
+  // Positive onset phrasing
+  const onsetOk = 'Fixture Alpha has been active since 2022 [R1].';
+  assert.equal(parseResearch(mk('identification', { summary: onsetOk, firstObserved: '2022', notes: '' }, onsetOk), jobId, { actor: target }).sections.identification.firstObserved, '2022');
+
+  // Campaign publication date cannot establish campaign date
+  const campPub = 'The report on Campaign R2 was published in 2025 [R1].';
+  assert.throws(() => parseResearch(mk('campaigns', [{ date: '2025', name: 'Campaign R2', summary: campPub, sources: ['R1'] }], campPub), jobId, { actor: target }), /publication dates cannot establish campaign dates/);
+
+  // Mocked handleResearch HTTP boundary: Y04/Y05/Y07 -> 502 + failed job + 0 profile writes; Y06 -> 202 + completed draft
+  const postMock = async (id, respPayload) => {
+    const db = database();
+    const env = { DB: db, OPENAI_API_KEY: 'test-secret' };
+    const r = await handleResearch(request('POST', '', { actorId: 'fixture-alpha', focus: 'F-03', requestId: id }), env, alphaSnap, async () => Response.json({ id: 'resp_p4', ...respPayload }));
+    const body = await r.json();
+    const profilesCount = (await db.prepare('SELECT * FROM profiles').bind().all()).results.length;
+    return { status: r.status, jobStatus: body.job?.status, profilesCount };
+  };
+  const rY04 = await postMock('11111111-1111-4111-8111-111111111111', mk('targeting', { sectors: ['Telecom'], regions: [], notes: y04Claim }, y04Claim));
+  assert.equal(rY04.status, 502); assert.equal(rY04.profilesCount, 0);
+  const rY05 = await postMock('22222222-2222-4222-8222-222222222222', mk('targeting', { sectors: ['Telecom'], regions: [], notes: y05Claim }, y05Claim));
+  assert.equal(rY05.status, 502); assert.equal(rY05.profilesCount, 0);
+  const rY07 = await postMock('33333333-3333-4333-8333-333333333333', mk('identification', { summary: y07Claim, firstObserved: '2025', notes: '' }, y07Claim));
+  assert.equal(rY07.status, 502); assert.equal(rY07.profilesCount, 0);
+  const rY06 = await postMock('44444444-4444-4444-8444-444444444444', mk('targeting', { sectors: ['Telecom'], regions: [], notes: y06Claim }, y06Claim));
+  assert.equal(rY06.status, 202); assert.equal(rY06.jobStatus, 'completed'); assert.equal(rY06.profilesCount, 0);
+});
