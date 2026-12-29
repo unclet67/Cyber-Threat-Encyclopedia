@@ -329,6 +329,14 @@ def main():
                 sw_core = set(re.findall(r"""["']([^"']+)["']""", m_core.group(1)))
             else:
                 error("sw.js", "missing CORE precache array")
+            m_int = re.search(r"const\s+CORE_INTEGRITY\s*=\s*\{(.*?)\};", sw_text, re.S)
+            if not m_int:
+                error("sw.js", "missing CORE_INTEGRITY manifest")
+            else:
+                int_map = dict(re.findall(r"""'([^']+)':\s*'([0-9]+:[0-9a-f]{64})'""", m_int.group(1)))
+                for asset in sorted(sw_core):
+                    if asset not in int_map:
+                        error("sw.js", f"CORE_INTEGRITY missing valid entry for '{asset}'")
         for lib_path in imported_libs:
             if not os.path.isfile(lib_path):
                 error("app/index.html", f"imports missing module '{lib_path}'")

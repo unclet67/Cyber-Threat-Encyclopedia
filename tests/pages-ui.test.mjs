@@ -92,7 +92,45 @@ test('renderList restricts spotlight feature cards to explicitly featured actors
   assert.match(fnMatch[1], /\.slice\(0,\s*6\)/);
 });
 
-function createSwHarness({ initialCaches = {}, failAsset = null, failMode = 'network', onlineBody = null } = {}) {
+function stampSwForAssets(source, assetBytesMap) {
+  const coreMatch = source.match(/const\s+CORE\s*=\s*\[(.*?)\];/s);
+  assert.ok(coreMatch, 'CORE array must exist in sw.js');
+  const assets = [...coreMatch[1].matchAll(/["']([^"']+)["']/g)].map(m => m[1]);
+  const combined = createHash('sha256');
+  const lines = [];
+  for (const asset of assets) {
+    const raw = assetBytesMap.get(asset);
+    assert.ok(raw, `Missing synthetic bytes for ${asset}`);
+    combined.update(`${asset}\0${raw.length}\0`);
+    combined.update(raw);
+    const entryHash = createHash('sha256').update(raw).digest('hex');
+    lines.push(`  '${asset}': '${raw.length}:${entryHash}',`);
+  }
+  const cacheId = `cte-v3-${combined.digest('hex').slice(0, 12)}`;
+  const manifestBlock = `const CORE_INTEGRITY = {\n${lines.join('\n')}\n};`;
+  const stamped = source
+    .replace(/const\s+CACHE\s*=\s*'[^']+';/, `const CACHE = '${cacheId}';`)
+    .replace(/const\s+CORE_INTEGRITY\s*=\s*\{.*?\};/s, manifestBlock);
+  return { cacheId, assets, source: stamped };
+}
+
+function makeAssetBytesMap(marker = 'version-new') {
+  const coreMatch = swJs.match(/const\s+CORE\s*=\s*\[(.*?)\];/s);
+  const assets = [...coreMatch[1].matchAll(/["']([^"']+)["']/g)].map(m => m[1]);
+  return new Map(assets.map(a => [a, Buffer.from(`${marker}:${a}`)]));
+}
+
+function createSwHarness({
+  swSource = swJs,
+  assetBytes = makeAssetBytesMap(),
+  initialCaches = {},
+  failAsset = null,
+  failMode = 'network',
+  onlineBody = null,
+  mutatedAsset = null,
+  copyFailKey = null,
+} = {}) {
+  const stamped = stampSwForAssets(swSource, assetBytes);
   const loc = new URL('https://fixture.invalid/');
   const key = x => new URL(typeof x === 'string' ? x : x.url, loc).href;
   const stores = new Map(
@@ -117,9 +155,20 @@ function createSwHarness({ initialCaches = {}, failAsset = null, failMode = 'net
             if (failMode === 'http') throw new TypeError('Failed to execute add on Cache: Request failed (HTTP 404)');
             throw new TypeError('Failed to fetch');
           }
-          m.set(href, new Response(`version-new:${href}`, { status: 200 }));
+          const rel = stamped.assets.find(a => key(a) === href);
+          let body = assetBytes.get(rel);
+          if (mutatedAsset && rel === mutatedAsset) {
+            body = Buffer.concat([body, Buffer.from('\n// tampered-release\n')]);
+          }
+          m.set(href, new Response(body, { status: 200 }));
         },
-        put: async (req, res) => { m.set(key(req), res); },
+        put: async (req, res) => {
+          const href = key(req);
+          if (copyFailKey && id === stamped.cacheId && href === key(copyFailKey)) {
+            throw new Error('Synthetic CacheStorage write failure');
+          }
+          m.set(href, res.clone ? res.clone() : res);
+        },
         match: async (req, opts) => {
           const target = new URL(key(req));
           for (const [k, v] of m.entries()) {
@@ -153,7 +202,7 @@ function createSwHarness({ initialCaches = {}, failAsset = null, failMode = 'net
       this.cache = opts.cache || 'default';
     }
   }
-  vm.runInNewContext(swJs, {
+  vm.runInNewContext(stamped.source, {
     self,
     caches,
     Request: Req,
@@ -174,7 +223,30 @@ function createSwHarness({ initialCaches = {}, failAsset = null, failMode = 'net
     });
     return result;
   };
-  return { stores, deleted, fire, Req, state: () => ({ skipped, claimed }), setOnline: v => { isOnline = v; } };
+  const cacheSnapshot = async name => {
+    const m = stores.get(name);
+    if (!m) return null;
+    const h = createHash('sha256');
+    for (const a of stamped.assets) {
+      const r = m.get(key(a));
+      if (!r) return 'INCOMPLETE';
+      const b = Buffer.from(await r.clone().arrayBuffer());
+      h.update(`${a}\0${b.length}\0`);
+      h.update(b);
+    }
+    return h.digest('hex');
+  };
+  return {
+    cacheId: stamped.cacheId,
+    assets: stamped.assets,
+    stores,
+    deleted,
+    fire,
+    Req,
+    cacheSnapshot,
+    state: () => ({ skipped, claimed }),
+    setOnline: v => { isOnline = v; },
+  };
 }
 
 test('F-06: clean SW update caches all 14 CORE assets, removes prior cte-* cache, preserves unrelated caches, and keeps versions consistent', async () => {
@@ -189,8 +261,8 @@ test('F-06: clean SW update caches all 14 CORE assets, removes prior cte-* cache
   assert.equal(h.state().skipped, true);
   await h.fire('activate');
   assert.equal(h.state().claimed, true);
-  assert.equal(h.stores.has(ACTIVE_CACHE), true);
-  assert.equal(h.stores.get(ACTIVE_CACHE).size, 14);
+  assert.equal(h.stores.has(h.cacheId), true);
+  assert.equal(h.stores.get(h.cacheId).size, 14);
   assert.equal(h.stores.has('cte-v1'), false);
   assert.equal(h.stores.has('unrelated-origin-cache'), true);
   assert.equal([...h.stores.keys()].some(k => k.includes('-staging-')), false);
@@ -207,23 +279,28 @@ test('F-06: clean SW update caches all 14 CORE assets, removes prior cte-* cache
 });
 
 test('F-06: interrupted versioned update and same-version retry failure preserve active complete cache and clean up staging', async () => {
-  for (const [priorName, failMode] of [['cte-v1', 'network'], ['cte-v1', 'http'], [ACTIVE_CACHE, 'network'], [ACTIVE_CACHE, 'http']]) {
+  const assetBytes = makeAssetBytesMap();
+  const stamped = stampSwForAssets(swJs, assetBytes);
+  const completeEntries = Object.fromEntries([...assetBytes.entries()]);
+  for (const [priorName, failMode] of [['cte-v1', 'network'], ['cte-v1', 'http'], [stamped.cacheId, 'network'], [stamped.cacheId, 'http']]) {
     const h = createSwHarness({
+      assetBytes,
       initialCaches: {
-        [priorName]: { './': 'prior-complete', 'lib/galaxy.mjs': 'prior-complete' },
+        [priorName]: priorName === stamped.cacheId ? completeEntries : { './': 'prior-complete', 'lib/galaxy.mjs': 'prior-complete' },
         'unrelated-origin-cache': { './': 'keep-me' },
       },
       failAsset: 'lib/galaxy.mjs',
       failMode,
     });
+    const before = await h.cacheSnapshot(priorName);
     await assert.rejects(() => h.fire('install'));
     assert.equal(h.state().skipped, false, `skipWaiting must not run (${priorName}/${failMode})`);
     assert.equal(h.stores.has(priorName), true, `active cache ${priorName} must stay intact (${failMode})`);
-    assert.equal(h.stores.get(priorName).size, 2, `active cache ${priorName} entries must not be wiped`);
+    assert.equal(await h.cacheSnapshot(priorName), before);
     assert.equal(h.stores.has('unrelated-origin-cache'), true);
     assert.equal([...h.stores.keys()].some(k => k.includes('-staging-')), false, 'staging cache must be removed');
-    if (priorName !== ACTIVE_CACHE) {
-      assert.equal(h.stores.has(ACTIVE_CACHE), false, 'incomplete candidate cache must not be created');
+    if (priorName !== h.cacheId) {
+      assert.equal(h.stores.has(h.cacheId), false, 'incomplete candidate cache must not be created');
     }
   }
 });
@@ -236,4 +313,58 @@ test('F-06: first-install failure rejects without skipWaiting or leaving any app
     assert.equal(h.state().claimed, false);
     assert.equal(h.stores.size, 0);
   }
+});
+
+test('Pass 3 F-06: rejects HTTP-200 tampered bytes (X02), preserves immutable cache on copy failure (X03/X03b), and rolls back partial upgrade (X03c)', async () => {
+  const assetBytes = makeAssetBytesMap();
+  const stamped = stampSwForAssets(swJs, assetBytes);
+  const completeEntries = Object.fromEntries([...assetBytes.entries()]);
+
+  // F06-X02: HTTP 200 mixed-release content on lib/galaxy.mjs -> reject before touching active cache
+  const hX02 = createSwHarness({
+    assetBytes,
+    initialCaches: { [stamped.cacheId]: completeEntries, 'unrelated-origin-cache': { './': 'keep' } },
+    mutatedAsset: 'lib/galaxy.mjs',
+  });
+  const hashBeforeX02 = await hX02.cacheSnapshot(hX02.cacheId);
+  await assert.rejects(() => hX02.fire('install'), /content-integrity/i);
+  assert.equal(hX02.state().skipped, false);
+  assert.equal(await hX02.cacheSnapshot(hX02.cacheId), hashBeforeX02);
+  assert.equal(hX02.stores.has('unrelated-origin-cache'), true);
+  assert.equal([...hX02.stores.keys()].some(k => k.includes('-staging-')), false);
+
+  // F06-X03: changed shell + injected CacheStorage.put failure on same-ID cache -> reject; prior bytes identical
+  const hX03 = createSwHarness({
+    assetBytes,
+    initialCaches: { [stamped.cacheId]: completeEntries, 'unrelated-origin-cache': { './': 'keep' } },
+    mutatedAsset: './',
+    copyFailKey: 'lib/galaxy.mjs',
+  });
+  const hashBeforeX03 = await hX03.cacheSnapshot(hX03.cacheId);
+  await assert.rejects(() => hX03.fire('install'), /content-integrity/i);
+  assert.equal(hX03.state().skipped, false);
+  assert.equal(await hX03.cacheSnapshot(hX03.cacheId), hashBeforeX03);
+
+  // F06-X03b: identical-byte retry with injected put failure -> returns cleanly without touching live cache
+  const hX03b = createSwHarness({
+    assetBytes,
+    initialCaches: { [stamped.cacheId]: completeEntries, 'unrelated-origin-cache': { './': 'keep' } },
+    copyFailKey: 'lib/galaxy.mjs',
+  });
+  const hashBeforeX03b = await hX03b.cacheSnapshot(hX03b.cacheId);
+  await hX03b.fire('install');
+  assert.equal(await hX03b.cacheSnapshot(hX03b.cacheId), hashBeforeX03b);
+  assert.equal(hX03b.stores.has('unrelated-origin-cache'), true);
+
+  // F06-X03c: versioned upgrade (cte-v1 -> new CACHE) with injected put failure -> rolls back partial CACHE, retains cte-v1
+  const hX03c = createSwHarness({
+    assetBytes,
+    initialCaches: { 'cte-v1': { './': 'old-shell' }, 'unrelated-origin-cache': { './': 'keep' } },
+    copyFailKey: 'lib/galaxy.mjs',
+  });
+  await assert.rejects(() => hX03c.fire('install'), /write failure/i);
+  assert.equal(hX03c.state().skipped, false);
+  assert.equal(hX03c.stores.has(hX03c.cacheId), false, 'partial new CACHE must be deleted on copy failure');
+  assert.equal(hX03c.stores.has('cte-v1'), true);
+  assert.equal(hX03c.stores.has('unrelated-origin-cache'), true);
 });
