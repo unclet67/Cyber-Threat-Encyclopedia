@@ -33,10 +33,57 @@ jobs:
         run: |
           mkdir -p _site/data/enrichment
           cp index.html sw.js manifest.webmanifest CNAME _site/
-          cp -r icons _site/
+          cp -r icons lib _site/
           cp data/bundle.json _site/data/
           cp data/enrichment/galaxy.json data/enrichment/NOTICE.md _site/data/enrichment/
           touch _site/.nojekyll
+      - name: Verify staged Pages site
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib, re
+          site = pathlib.Path("_site")
+          required = [
+              "index.html", "sw.js", "manifest.webmanifest", "CNAME",
+              "data/bundle.json", "data/enrichment/galaxy.json",
+              "data/enrichment/NOTICE.md", ".nojekyll",
+          ]
+          missing = [p for p in required if not (site / p).is_file()]
+          html = (site / "index.html").read_text(encoding="utf-8")
+          for mod in re.findall(r"""from\s+["']\.\/(lib\/[^"']+\.mjs)["']""", html):
+              if not (site / mod).is_file():
+                  missing.append(mod)
+          sw = (site / "sw.js").read_text(encoding="utf-8")
+          m = re.search(r"const\s+CORE\s*=\s*\[(.*?)\];", sw, re.S)
+          if not m:
+              raise SystemExit("CORE array not found in _site/sw.js")
+          core_assets = re.findall(r"""["']([^"']+)["']""", m.group(1))
+          for asset in core_assets:
+              if asset == "./":
+                  continue
+              if not (site / asset).is_file():
+                  missing.append(f"sw CORE:{asset}")
+          if missing:
+              raise SystemExit(f"Missing staged Pages files: {missing}")
+          mc = re.search(r"const\s+CACHE\s*=\s*'(cte-v3-[0-9a-f]{12})';", sw)
+          if not mc:
+              raise SystemExit("Missing build-bound cte-v3-<12hex> CACHE id in _site/sw.js")
+          mi = re.search(r"const\s+CORE_INTEGRITY\s*=\s*\{(.*?)\};", sw, re.S)
+          if not mi:
+              raise SystemExit("Missing CORE_INTEGRITY manifest in _site/sw.js")
+          integrity = dict(re.findall(r"""'([^']+)':\s*'([0-9]+:[0-9a-f]{64})'""", mi.group(1)))
+          h = hashlib.sha256()
+          for asset in core_assets:
+              raw = (site / ("index.html" if asset == "./" else asset)).read_bytes()
+              h.update(f"{asset}\0{len(raw)}\0".encode("utf-8"))
+              h.update(raw)
+              actual_entry = f"{len(raw)}:{hashlib.sha256(raw).hexdigest()}"
+              if integrity.get(asset) != actual_entry:
+                  raise SystemExit(f"_site/sw.js CORE_INTEGRITY mismatch for '{asset}': '{integrity.get(asset)}' != '{actual_entry}'")
+          expected = f"cte-v3-{h.hexdigest()[:12]}"
+          if mc.group(1) != expected:
+              raise SystemExit(f"_site/sw.js CACHE '{mc.group(1)}' != staged hash '{expected}'")
+          print(f"Verified staged Pages site assets, lib/*.mjs imports, sw.js CORE, 14 CORE_INTEGRITY hashes, and cache id {expected}.")
+          PY
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
