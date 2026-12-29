@@ -404,3 +404,79 @@ test('Pass 4 F-03: authoritative review blocks F03-Y02 contradiction and F03-Y03
   assert.equal(y03.claim.classification, 'unknown');
   assert.equal(y03.publishable, false);
 });
+
+test('Pass 5 F-03 Z01: authoritative review rejects exact contextual meeting and multi-sentence Z01 while allowing legitimate element-specific reviews', async () => {
+  const { computeCampaignContextVersion, computeCampaignEvidenceVersion } = await import('../lib/campaign-records.mjs');
+  const { createCampaignAssessmentDraft } = await import('../lib/campaign-assessment.mjs');
+
+  async function runElem(element, text, excerpt = text) {
+    const db = database();
+    const a = structuredClone(actor);
+    a.id = 'synthetic-bp-z01';
+    a.primaryName = 'Synthetic Fixture Actor';
+    a.sources = [{ ref: 'S1', title: 'Synthetic case report', publisher: 'Fixture', date: '2025-01-01', url: 'https://fixture.invalid/report', locator: 'p. 3', provenance: { scope: 'campaign', lineage: 'synthetic' } }];
+    a.objectives = ''; a.identification = { summary: '', firstObserved: '', notes: '' }; a.attribution = { sponsor: '', confidence: '', basis: '' };
+    a.targeting = { sectors: [], regions: [], notes: '' }; a.capabilities = { summary: '', software: [] }; a.attack = [];
+    a.diamond = { adversary: '', capability: '', infrastructure: '', victim: '' }; a.gaps = []; a.implications = { jipoe: '', jcc2: '' };
+    a.campaigns = [{ name: 'Synthetic case', date: '2025', summary: 'Synthetic case fixture [S1]', sources: ['S1'], isNew: true }];
+
+    const created = await handleProfiles(request('POST', { actor: a, expectedRevision: 0 }), db, seed);
+    assert.equal(created.status, 200);
+    let live = (await created.json()).actor;
+    const c = live.campaigns[0];
+    c.evidence = [{ element, text, excerpt, sourceRef: 'S1', scope: 'campaign', campaignScope: c.campaignId, actorScope: live.id, claimType: 'source_reported_fact' }];
+    const saved = await handleProfiles(request('PUT', { actor: live, expectedRevision: live._revision }), db, seed);
+    assert.equal(saved.status, 200);
+    live = (await (await handleProfiles(request('GET'), db, seed)).json()).actors.find(x => x.id === a.id);
+    const camp = live.campaigns[0];
+    const reviewPayload = {
+      action: 'review-campaign-evidence',
+      actorId: live.id,
+      expectedRevision: live._revision,
+      campaignId: camp.campaignId,
+      campaignName: camp.name,
+      expectedContextVersion: computeCampaignContextVersion(live.id, camp, live.sources),
+      expectedEvidenceVersion: computeCampaignEvidenceVersion(camp.evidence),
+      decision: 'approve', confirmFullSet: true, rationale: 'Synthetic Z01 relationship review test.',
+    };
+    const revResp = await handleProfiles(request('PUT', reviewPayload), db, seed);
+    const after = (await (await handleProfiles(request('GET'), db, seed)).json()).actors.find(x => x.id === a.id);
+    const draft = createCampaignAssessmentDraft(after, after.campaigns[0].name);
+    return { status: revResp.status, state: after.campaigns[0].evidenceStatus, claim: draft.diamond[element].claims[0], publishable: draft.publishable, db, reviewPayload };
+  }
+
+  // Z01 exact contextual meeting -> 400, pending/unknown, reject still allowed
+  const z01 = await runElem('victim', 'Synthetic Fixture Actor attended a meeting with Fixture Hospital.');
+  assert.equal(z01.status, 400);
+  assert.equal(z01.state, 'pending');
+  assert.equal(z01.claim.classification, 'unknown');
+  assert.equal(z01.publishable, false);
+  const z01Rej = await handleProfiles(request('PUT', { ...z01.reviewPayload, decision: 'reject', confirmFullSet: false, rationale: 'Contextual meeting is not victim evidence.' }), z01.db, seed);
+  assert.equal(z01Rej.status, 200);
+  assert.equal((await z01Rej.json()).actor.campaigns[0].evidenceStatus, 'rejected');
+
+  // Standalone multi-sentence Z01 -> 400, pending/unknown
+  const z01Multi = await runElem(
+    'victim',
+    'Synthetic Fixture Actor attended a meeting with Fixture Hospital.',
+    'Synthetic Fixture Actor accessed Fixture Bank. Synthetic Fixture Actor attended a meeting with Fixture Hospital.'
+  );
+  assert.equal(z01Multi.status, 400);
+  assert.equal(z01Multi.claim.classification, 'unknown');
+
+  // Legitimate element-specific approvals across capability, infrastructure, and adversary
+  const capOk = await runElem('capability', 'Synthetic Fixture Actor deployed custom backdoor malware in the synthetic case.');
+  assert.equal(capOk.status, 200);
+  assert.equal(capOk.claim.classification, 'sourced_fact');
+  assert.equal(capOk.publishable, false);
+
+  const infOk = await runElem('infrastructure', 'Synthetic Fixture Actor operated command and control server 198.51.100.10 in the synthetic case.');
+  assert.equal(infOk.status, 200);
+  assert.equal(infOk.claim.classification, 'sourced_fact');
+  assert.equal(infOk.publishable, false);
+
+  const advOk = await runElem('adversary', 'Synthetic Fixture Actor was attributed to the synthetic campaign.');
+  assert.equal(advOk.status, 200);
+  assert.equal(advOk.claim.classification, 'sourced_fact');
+  assert.equal(advOk.publishable, false);
+});

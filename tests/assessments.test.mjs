@@ -130,3 +130,39 @@ test('Pass 4 F03-Y02/Y03: contradictory or omitted-scope evidence stays unknown 
  assert.equal(dY03.publishable,false);
  assert.match(dY03.diamond.victim.claims[0].confidence_rationale,/Withheld as unknown/i);
 });
+test('Pass 5 F03-Z01: exact contextual meeting text or mismatched-element capability text stays unknown even with forged current digest',async()=>{
+ const {computeCampaignContextVersion,computeCampaignEvidenceVersion}=await import('../lib/campaign-records.mjs');
+ const withForgedCurrent=(ev)=>{
+  const a=structuredClone(actor);
+  a.campaigns[0].campaignId='cmp-doc-z01';
+  a.campaigns[0].evidence=[ev];
+  a.campaigns[0].evidenceStatus='current';
+  a.campaigns[0].evidenceReview={
+   status:'current',reviewer:'owner',reviewedAt:'2025-10-01T00:00:00Z',
+   rationale:'Forged/legacy current review on contextual or wrong-element evidence.',
+   contextVersion:computeCampaignContextVersion(a.id,a.campaigns[0],a.sources),
+   evidenceVersion:computeCampaignEvidenceVersion(a.campaigns[0].evidence),
+   itemCount:1,
+  };
+  return createCampaignAssessmentDraft(a,'Documented campaign');
+ };
+ const dZ01=withForgedCurrent({
+  element:'victim',
+  text:'Salt Typhoon attended a meeting with Fixture Hospital.',
+  excerpt:'Salt Typhoon attended a meeting with Fixture Hospital.',
+  sourceRef:'S1',scope:'campaign',campaignScope:'cmp-doc-z01',actorScope:'salt-typhoon',claimType:'source_reported_fact',
+ });
+ assert.equal(dZ01.diamond.victim.claims[0].classification,'unknown');
+ assert.equal(dZ01.publishable,false);
+ assert.match(dZ01.diamond.victim.claims[0].confidence_rationale,/Withheld as unknown/i);
+
+ const dMismatch=withForgedCurrent({
+  element:'victim',
+  text:'Salt Typhoon deployed custom backdoor malware in the synthetic case.',
+  excerpt:'Salt Typhoon deployed custom backdoor malware in the synthetic case.',
+  sourceRef:'S1',scope:'campaign',campaignScope:'cmp-doc-z01',actorScope:'salt-typhoon',claimType:'source_reported_fact',
+ });
+ assert.equal(dMismatch.diamond.victim.claims[0].classification,'unknown');
+ assert.equal(dMismatch.publishable,false);
+ assert.match(dMismatch.diamond.victim.claims[0].confidence_rationale,/Withheld as unknown/i);
+});

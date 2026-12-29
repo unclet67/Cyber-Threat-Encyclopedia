@@ -450,3 +450,74 @@ test('Pass 4 F-03: enforces explicit campaign scope, locator, claim-to-excerpt s
     excerpt: 'Shadow Viper accessed Fixture Hospital.',
   }), a1.sources[0]).ok, false);
 });
+
+test('Pass 5 F-03 Z01: requires element-specific relationship proof on exact matches, standalone sentences, and spans across all four Diamond elements', async () => {
+  const { validateCampaignEvidenceItem } = await import('../lib/campaign-records.mjs');
+  const actor = {
+    id: 'synthetic-bp-review',
+    primaryName: 'Synthetic Fixture Actor',
+    aliases: [],
+    sources: [{ ref: 'S1', title: 'Synthetic case report', publisher: 'Fixture', date: '2025-01-01', url: 'https://fixture.invalid/report', locator: 'p. 3', provenance: { scope: 'campaign', lineage: 'synthetic' } }],
+    campaigns: [{ campaignId: 'cmp-case-z01', name: 'Synthetic case', date: '2025', summary: 'Case [S1]', sources: ['S1'], evidence: [] }],
+  };
+  const make = (element, text, excerpt = text) => ({
+    element, text, excerpt, sourceRef: 'S1',
+    scope: 'campaign', campaignScope: 'cmp-case-z01', actorScope: 'synthetic-bp-review', claimType: 'source_reported_fact',
+  });
+  const check = (element, text, excerpt = text) => validateCampaignEvidenceItem(actor, actor.campaigns[0], make(element, text, excerpt), actor.sources[0]);
+
+  // Z01 exact equality contextual meeting assigned victim -> REJECT
+  const z01 = check('victim', 'Synthetic Fixture Actor attended a meeting with Fixture Hospital.');
+  assert.equal(z01.ok, false);
+  assert.equal(z01.code, 'unsupported_element_relationship');
+
+  // Z01 standalone sentence in multi-sentence non-conflicting excerpt -> REJECT (both neutral and unrelated valid victim sentence)
+  assert.equal(check(
+    'victim',
+    'Synthetic Fixture Actor attended a meeting with Fixture Hospital.',
+    'The report covers 2025 activity. Synthetic Fixture Actor attended a meeting with Fixture Hospital.'
+  ).ok, false);
+  assert.equal(check(
+    'victim',
+    'Synthetic Fixture Actor attended a meeting with Fixture Hospital.',
+    'Synthetic Fixture Actor accessed Fixture Bank. Synthetic Fixture Actor attended a meeting with Fixture Hospital.'
+  ).ok, false);
+
+  // Positive Y01 embedded in a clean multi-sentence excerpt -> ACCEPT
+  assert.equal(check(
+    'victim',
+    'Synthetic Fixture Actor accessed Fixture Hospital in the synthetic case.',
+    'The report covers 2025 activity. Synthetic Fixture Actor accessed Fixture Hospital in the synthetic case.'
+  ).ok, true);
+
+  // Contextual meeting rejected across all four Diamond elements
+  for (const el of ['victim', 'infrastructure', 'capability', 'adversary']) {
+    assert.equal(check(el, 'Synthetic Fixture Actor attended a meeting with Fixture Hospital.').ok, false, `Expected reject for ${el}`);
+  }
+
+  // Element-mismatch controls
+  for (const txt of [
+    'Synthetic Fixture Actor deployed custom backdoor malware in the synthetic case.',
+    'Synthetic Fixture Actor exploited CVE-2025-0001 in the synthetic case.',
+    'Synthetic Fixture Actor operated command and control server 198.51.100.10 in the synthetic case.',
+    'Synthetic Fixture Actor compromised SOHO routers.',
+    'Fixture excerpt',
+  ]) {
+    assert.equal(check('victim', txt).ok, false, `Expected victim reject for: ${txt}`);
+  }
+  assert.equal(check('capability', 'Synthetic Fixture Actor accessed Fixture Hospital in the synthetic case.').ok, false);
+  assert.equal(check('infrastructure', 'Synthetic Fixture Actor accessed Fixture Hospital in the synthetic case.').ok, false);
+  assert.equal(check('capability', 'New capability excerpt').ok, false);
+
+  // Verbatim negated and hedged victim claims -> REJECT
+  assert.equal(check('victim', 'Synthetic Fixture Actor did not compromise Fixture Hospital.').ok, false);
+  assert.equal(check('victim', 'Synthetic Fixture Actor may have compromised Fixture Hospital.').ok, false);
+
+  // Legitimate positives across all four Diamond elements
+  assert.equal(check('victim', 'Synthetic Fixture Actor accessed Fixture Hospital in the synthetic case.').ok, true);
+  assert.equal(check('capability', 'Synthetic Fixture Actor deployed custom backdoor malware in the synthetic case.').ok, true);
+  assert.equal(check('capability', 'Synthetic Fixture Actor exploited CVE-2025-0001 in the synthetic case.').ok, true);
+  assert.equal(check('infrastructure', 'Synthetic Fixture Actor operated command and control server 198.51.100.10 in the synthetic case.').ok, true);
+  assert.equal(check('infrastructure', 'Compromised SOHO routers.').ok, true);
+  assert.equal(check('adversary', 'Synthetic Fixture Actor was attributed to the synthetic campaign.').ok, true);
+});
