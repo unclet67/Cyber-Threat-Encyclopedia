@@ -67,7 +67,7 @@ main{max-width:1240px;margin:0 auto;padding-block:20px 60px}
 .listhead{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:8px}
 .listhead .count{font:500 13px var(--mono);color:var(--muted)}
 .rows{border:1px solid var(--line);border-radius:var(--r);background:var(--surface);overflow:hidden}
-.row{display:grid;grid-template-columns:28px minmax(0,1fr) 120px 92px;gap:12px;align-items:center;padding:11px 14px;border-top:1px solid var(--line);cursor:pointer}
+.row{display:grid;grid-template-columns:28px minmax(0,1fr) 120px 100px;gap:12px;align-items:center;padding:11px 14px;border-top:1px solid var(--line);cursor:pointer}
 .row:first-child{border-top:0}
 .row:hover{background:var(--sunk)}
 .row .nm{font:600 17px/1.2 var(--display);letter-spacing:.005em}
@@ -78,7 +78,7 @@ main{max-width:1240px;margin:0 auto;padding-block:20px 60px}
 .chip.rr{background:var(--warn-soft);color:var(--warn);border-color:transparent}
 .chip.ok{color:var(--ok)}
 .chip.flag{background:var(--bad-soft);color:var(--bad);border-color:transparent}
-.meter{display:grid;grid-template-columns:repeat(10,1fr);gap:2px;width:92px}
+.meter{display:grid;grid-template-columns:repeat(11,1fr);gap:2px;width:100px}
 .meter i{height:8px;border-radius:1px;background:var(--line)}
 .meter i.p{background:var(--warn)} .meter i.c{background:var(--ok)}
 .cbx{width:18px;height:18px;accent-color:var(--accent)}
@@ -145,6 +145,18 @@ td.mono,.mono{font-family:var(--mono);font-size:12.5px;white-space:nowrap;font-v
 .f textarea{min-height:90px;resize:vertical;font-size:14px}
 .f textarea.code{font-family:var(--mono);font-size:12.5px}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.edit-list{display:grid;gap:8px}
+.edit-row{display:grid;gap:8px;align-items:end;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r);background:var(--bg)}
+.edit-row.cols-2{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}
+.edit-row.cols-3{grid-template-columns:120px minmax(0,1fr) 150px auto}
+.edit-row.cols-4{grid-template-columns:125px minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr) auto}
+.edit-card{border:1px solid var(--line);border-radius:var(--r);padding:10px 12px;background:var(--bg);display:grid;gap:10px}
+.edit-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.edit-head strong{font:600 12px var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--muted)}
+.edit-ev{border-top:1px dashed var(--line);padding-top:10px;display:grid;gap:8px}
+.edit-stale{border:1px solid var(--warn);background:var(--warn-soft);color:var(--warn);border-radius:var(--r);padding:8px 10px;font-size:13px;display:grid;gap:6px}
+.edit-stale label{display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;color:inherit;font:500 13px var(--body)}
+.btn.sm{padding:5px 10px;font-size:13px}
 .bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;position:sticky;bottom:0;background:var(--bg);padding-block:12px;border-top:1px solid var(--line)}
 .msg{font-size:13.5px}
 .msg.err{color:var(--bad)} .msg.ok{color:var(--ok)}
@@ -174,6 +186,7 @@ footer{max-width:1240px;margin:0 auto;padding-block:0 80px;color:var(--muted);fo
   .rail,.aside{position:static}
   .rail{grid-template-columns:1fr 1fr}
   .aside{order:-1}
+  .edit-row.cols-4{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 }
 @media (max-width:560px){
   .mast-in{grid-template-columns:minmax(0,1fr)}
@@ -182,6 +195,7 @@ footer{max-width:1240px;margin:0 auto;padding-block:0 80px;color:var(--muted);fo
   .row .meter{display:none}
   .sec{grid-template-columns:minmax(0,1fr)} .sec .no{display:none} .sec .body{grid-column:1}
   .kv{grid-template-columns:minmax(0,1fr)} .diamond,.grid2{grid-template-columns:minmax(0,1fr)}
+  .edit-row.cols-2,.edit-row.cols-3,.edit-row.cols-4{grid-template-columns:minmax(0,1fr)}
   .rail{grid-template-columns:minmax(0,1fr)}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
@@ -215,13 +229,13 @@ footer{max-width:1240px;margin:0 auto;padding-block:0 80px;color:var(--muted);fo
 
 <script type="module">
 import { compareEntry, actorNames, entryNames, normalizeName } from "./lib/galaxy.mjs";
-import { mergeCampaignEdits } from "./lib/campaign-records.mjs";
+import { mergeCampaignEdits, computeCampaignContextVersion, computeCampaignEvidenceVersion, isValidEvidenceReview, validateCampaignEvidenceItem } from "./lib/campaign-records.mjs";
 import { generateReport } from "./lib/report.mjs";
 import { campaignTimeline } from "./lib/campaign-timeline.mjs";
 import { compareActors } from "./lib/actor-comparison.mjs";
 import { analyzeIntelligenceGaps } from "./lib/intelligence-gaps.mjs";
 import { createCampaignAssessmentDraft } from "./lib/campaign-assessment.mjs";
-import { intelligenceSources, MONITOR_ACTIONS, monitorReview, intelligenceChanges, stageIntelligence } from "./lib/intelligence-update.mjs";
+import { intelligenceSources, MONITOR_ACTIONS, monitorReview, intelligenceChanges, stageIntelligence, findCitationConflicts, validateResearchGrounding, CITATION_REF_RE } from "./lib/intelligence-update.mjs";
 (() => {
 "use strict";
 const COUNTRIES = {CN:"China", RU:"Russia", IR:"Iran", KP:"North Korea", FIN:"Financially motivated", DEV:"Groups in development", PSOA:"Private-sector offensive actors", OTH:"Other nations & networks"};
@@ -233,7 +247,7 @@ const SECTIONS = [
 ];
 // The profile schema carries 10 required analytic sections plus sources; sources count toward completeness.
 const S = {actors:new Map(), loaded:false, dbErr:null, country:"ALL", status:"ALL", q:"", view:"list", id:null, cmp:[], limit:60, admin:false, uid:null, editing:null, scenarios:[], inject:null};
-const TACTICS = ["reconnaissance","resource-development","initial-access","execution","persistence","privilege-escalation","defense-evasion","credential-access","discovery","lateral-movement","collection","command-and-control","exfiltration","impact"];
+const TACTICS = ["reconnaissance","resource-development","initial-access","execution","persistence","privilege-escalation","defense-evasion","stealth","defense-impairment","credential-access","discovery","lateral-movement","collection","command-and-control","exfiltration","impact"];
 const tacLabel = t => t.split("-").map(w=>w==="and"?"and":w[0].toUpperCase()+w.slice(1)).join(" ");
 const tacRank = x => { const r=arr(x.tactics).map(t=>TACTICS.indexOf(t)).filter(i=>i>=0); return r.length?Math.min(...r):99; };
 let db = null, user = null, siteMode = false, research = null;
@@ -259,7 +273,7 @@ function toast(t){ const el=$("#toast"); el.textContent=t; el.hidden=false; clea
 
 /* ---------- completeness ---------- */
 const DATE_RE = /^((19|20)\d{2})(?:-(\d{2})(?:-(\d{2}))?)?(?:\s*\([^)]+\))?$/;
-const CITE_RE = /\[(S\d+|R-[0-9a-f]{8}-\d+|MS|M)\]/g;
+const CITE_RE = /\[(S\d+|R-(?:[0-9a-f]{8}|[0-9a-f]{32})-\d+|MS|M)\]/g;
 function validDate(v){
   const m = DATE_RE.exec(s(v));
   if (!m) return false;
@@ -366,10 +380,10 @@ function renderList(){
     h("div",{class:"note"}, "Primary names follow Microsoft's taxonomy (Typhoon = China, Blizzard = Russia, Sandstorm = Iran, Sleet = North Korea, Tempest = financially motivated, Tsunami = private-sector offensive actors, Storm-#### = in development). The four focus countries come first; other Microsoft-tracked actors are grouped below them. Where a source record has no single Microsoft name, the source name is kept and the record is flagged.")
   );
   const col=h("section",{});
-  const done=all.filter(a=>a.provenance?.origin==="import+research" || isComplete(a)).filter(a=>S.country==="ALL"||a.country===S.country);
+  const done=all.filter(a=>a.featured === true).filter(a=>S.country==="ALL"||a.country===S.country);
   if (done.length && !S.q && S.status!=="FLAG"){
     const fw=h("div",{class:"features"});
-    done.sort((x,y)=>(y.featured?1:0)-(x.featured?1:0)||x.primaryName.localeCompare(y.primaryName)).forEach(a=>{
+    done.sort((x,y)=>x.primaryName.localeCompare(y.primaryName)).slice(0, 6).forEach(a=>{
       const blurb=s(a.objectives).split(/(?<=\.)\s/)[0]||"";
       fw.append(h("div",{class:`feature c-${a.country}`},
         h("div",{}, h("div",{class:"eyebrow"}, `Researched profile · ${states(a).filter(x=>x==="c").length}/11 complete`), h("h2",{},a.primaryName), h("p",{}, blurb.length>180?blurb.slice(0,177)+"…":blurb)),
@@ -527,7 +541,7 @@ function renderCompare(){
     ["Software",a=>arr(a.capabilities?.software).length?h("div",{}, a.capabilities.software.map((x,i)=>h("span",{class:swCount.get(x.name)>1?"shared":""}, (i?", ":"")+x.name))):cell("")],
     ["Observed-unique ATT&CK IDs",a=>comparison.actors.find(x=>x.id===a.id).observedUniqueTechniques.join(", ")||"None recorded / coverage unknown"],
     ["ATT&CK count",a=>h("span",{class:"mono"},`${arr(a.attack).length} techniques · ${arr(a.attack).filter(t=>count.get(t.id)>1).length} shared`)],
-    ["Tactic coverage",a=>{ const c=new Map(); arr(a.attack).forEach(t=>arr(t.tactics).forEach(x=>c.set(x,(c.get(x)||0)+1))); return c.size?h("div",{class:"tac",style:"white-space:normal"}, TACTICS.filter(x=>c.has(x)).map(x=>`${tacLabel(x)} ${c.get(x)}`).join(" · ")):cell(""); }],
+    ["Tactic coverage",a=>{ const c=new Map(); arr(a.attack).forEach(t=>arr(t.tactics).forEach(x=>c.set(x,(c.get(x)||0)+1))); const ordered=[...TACTICS.filter(x=>c.has(x)),...[...c.keys()].filter(x=>!TACTICS.includes(x)).sort()]; return c.size?h("div",{class:"tac",style:"white-space:normal"}, ordered.map(x=>`${tacLabel(x)} ${c.get(x)}`).join(" · ")):cell(""); }],
     ["Campaigns",a=>arr(a.campaigns).length?h("ul",{class:"tight"},a.campaigns.map(c=>h("li",{},(c.date?c.date+" · ":"")+(c.name||"")))):cell("")],
     ["Adversary (Diamond)",a=>cell(a.diamond?.adversary)],
     ["Infrastructure (Diamond)",a=>cell(a.diamond?.infrastructure)],
@@ -580,39 +594,162 @@ function openInject(inj){
 
 /* ---------- admin ---------- */
 const lines = v => String(v||"").split("\n").map(x=>x.trim()).filter(Boolean);
-const pipes = (v, keys) => lines(v).map(l=>{ const p=l.split("|").map(x=>x.trim()); const o={}; keys.forEach((k,i)=>o[k]=p[i]||""); return o; });
-const unpipes = (list, keys) => arr(list).map(o=>keys.map(k=>Array.isArray(o[k])?o[k].join(", "):(o[k]||"")).join(" | ")).join("\n");
 const slug = t => t.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,80);
+const VALID_TACTICS = ["reconnaissance","resource-development","initial-access","execution","persistence","privilege-escalation","defense-evasion","credential-access","discovery","lateral-movement","collection","command-and-control","exfiltration","impact","stealth","defense-impairment"];
+const VALID_TACTIC_SET = new Set(VALID_TACTICS);
+const DIAMOND_ELEMENTS = ["adversary","capability","infrastructure","victim"];
+function validEditorUrl(u){
+  try { const parsed=new URL(s(u)); return (parsed.protocol==="http:"||parsed.protocol==="https:")&&!parsed.username&&!parsed.password; }
+  catch { return false; }
+}
+let editDraft = null;
+function initEditDraft(a){
+  return {
+    aliases: arr(a?.aliases).map(x=>({...x, name:String(x?.name||""), vendor:String(x?.vendor||"")})),
+    software: arr(a?.capabilities?.software).map(x=>({...x, id:String(x?.id||""), name:String(x?.name||""), type:String(x?.type||"")})),
+    attack: arr(a?.attack).map(x=>({...x, id:String(x?.id||""), name:String(x?.name||""), source:String(x?.source||""), tactics:arr(x?.tactics).join(", ")})),
+    campaigns: arr(a?.campaigns).map(c=>({
+      ...c,
+      campaignId:String(c?.campaignId||""),
+      originName:String(c?.name||""),
+      isNew:false,
+      date:String(c?.date||""),
+      name:String(c?.name||""),
+      summary:String(c?.summary||""),
+      sources:arr(c?.sources).join(", "),
+      evidence:arr(c?.evidence).map(e=>({...e, element:DIAMOND_ELEMENTS.includes(e?.element)?e.element:"adversary", sourceRef:String(e?.sourceRef||""), text:String(e?.text||""), excerpt:String(e?.excerpt||"")})),
+    })),
+    sources: arr(a?.sources).map(x=>({...x, ref:String(x?.ref||""), date:String(x?.date||""), publisher:String(x?.publisher||""), title:String(x?.title||""), url:String(x?.url||"")})),
+  };
+}
 
-function openEdit(id){ if(!S.admin) return; S.editing = id ? structuredClone(S.actors.get(id)) : null; S.view="edit"; S.id=id||null; render(); window.scrollTo(0,0); }
+function openEdit(id){
+  if(!S.admin) return;
+  S.editing = id ? structuredClone(S.actors.get(id)) : null;
+  editDraft = initEditDraft(S.editing);
+  S.view="edit"; S.id=id||null; render(); window.scrollTo(0,0);
+}
 
 function renderEdit(){
   if (!S.admin){ app.append(h("div",{class:"empty"},"Research administration is limited to editors of this encyclopedia.")); return; }
   const a=S.editing||{};
+  if (!editDraft) editDraft = initEditDraft(S.editing);
   const isNew=!S.editing;
   const F=(id,label,val,opts={})=>h("div",{class:"f"}, h("label",{for:id},label), opts.area?h("textarea",{id,class:opts.code?"code":"",rows:opts.rows||4},val||""):opts.select?h("select",{id},opts.select.map(([v,l])=>h("option",{value:v,selected:v===val},l))):h("input",{id,type:"text",value:val||""}), opts.hint?h("small",{},opts.hint):null);
+  const EField=(label,val,onInput,opts={})=>{
+    const attrs = { oninput:e=>onInput(e.target.value), ...(opts.mono?{class:"code"}:{}) };
+    let ctl;
+    if (opts.area) { ctl = h("textarea",{...attrs, rows:opts.rows||3, placeholder:opts.placeholder||""}, val||""); }
+    else if (opts.select) { ctl = h("select",{onchange:e=>onInput(e.target.value)}, opts.select.map(([v,l])=>h("option",{value:v,selected:v===val},l))); }
+    else { ctl = h("input",{type:"text", value:val||"", placeholder:opts.placeholder||"", ...attrs}); }
+    return h("div",{class:"f"}, h("label",{},label), ctl);
+  };
+  const makeListEditor=(addLabel, items, emptyNote, renderItem, makeEmpty)=>{
+    const wrap = h("div",{class:"edit-list"});
+    const draw=()=>{
+      wrap.replaceChildren();
+      if (!items.length) wrap.append(h("p",{class:"note"},emptyNote));
+      items.forEach((item, idx)=>wrap.append(renderItem(item, idx, ()=>{ items.splice(idx,1); draw(); })));
+    };
+    draw();
+    return h("div",{class:"edit-list"}, wrap, h("div",{}, h("button",{class:"btn sm",type:"button",onclick:()=>{ items.push(makeEmpty()); draw(); }}, addLabel)));
+  };
+
+  const aliasesEditor = makeListEditor("+ Add alias", editDraft.aliases, "No aliases added.",
+    (item, idx, remove)=>h("div",{class:"edit-row cols-2"},
+      EField("Alias name", item.name, v=>item.name=v, {placeholder:"e.g. APT40"}),
+      EField("Vendor", item.vendor, v=>item.vendor=v, {placeholder:"e.g. Mandiant"}),
+      h("button",{class:"btn danger sm",type:"button",onclick:remove},"Remove")),
+    ()=>({name:"",vendor:""}));
+
+  const softwareEditor = makeListEditor("+ Add software", editDraft.software, "No software added.",
+    (item, idx, remove)=>h("div",{class:"edit-row cols-3"},
+      EField("MITRE ID", item.id, v=>item.id=v, {placeholder:"S#### (optional)"}),
+      EField("Software name", item.name, v=>item.name=v, {placeholder:"e.g. Cobalt Strike"}),
+      EField("Type", item.type, v=>item.type=v, {placeholder:"malware / tool"}),
+      h("button",{class:"btn danger sm",type:"button",onclick:remove},"Remove")),
+    ()=>({id:"",name:"",type:""}));
+
+  const attackEditor = makeListEditor("+ Add technique", editDraft.attack, "No ATT&CK techniques added.",
+    (item, idx, remove)=>h("div",{class:"edit-row cols-4"},
+      EField("Technique ID", item.id, v=>item.id=v, {placeholder:"T1059.001"}),
+      EField("Name", item.name, v=>item.name=v, {placeholder:"PowerShell"}),
+      EField("Tactics (comma-separated)", item.tactics, v=>item.tactics=v, {placeholder:"execution, stealth"}),
+      EField("Source", item.source, v=>item.source=v, {placeholder:"MITRE ATT&CK G####"}),
+      h("button",{class:"btn danger sm",type:"button",onclick:remove},"Remove")),
+    ()=>({id:"",name:"",tactics:"",source:""}));
+
+  const campaignsEditor = makeListEditor("+ Add campaign", editDraft.campaigns, "No campaigns added.",
+    (item, idx, remove)=>{
+      const evWrap = h("div",{class:"edit-list"});
+      const drawEv=()=>{
+        evWrap.replaceChildren();
+        if (!item.evidence.length) evWrap.append(h("p",{class:"note"},"No structured Diamond Model evidence recorded for this campaign."));
+        item.evidence.forEach((ev, eIdx)=>evWrap.append(
+          h("div",{class:"edit-card"},
+            h("div",{class:"edit-head"}, h("strong",{},`Evidence #${eIdx+1}`), h("button",{class:"btn danger sm",type:"button",onclick:()=>{ item.evidence.splice(eIdx,1); drawEv(); }},"Remove evidence")),
+            h("div",{class:"grid2"},
+              EField("Diamond element", ev.element, v=>ev.element=v, {select:DIAMOND_ELEMENTS.map(el=>[el,el[0].toUpperCase()+el.slice(1)])}),
+              EField("Source ref", ev.sourceRef, v=>ev.sourceRef=v, {placeholder:"e.g. S1 (must be listed above)"})),
+            h("div",{class:"grid2"},
+              EField("Evidence scope", ev.scope||"", v=>ev.scope=v, {select:[["","Unset (ineligible / review-only)"],["campaign","Campaign-specific"],["actor-only","Actor-only lead (ineligible)"]]}),
+              EField("Locator (optional override)", ev.locator||"", v=>ev.locator=v, {placeholder:"e.g. p. 3, para 2 (or source locator)"})),
+            EField("Claim text", ev.text, v=>ev.text=v, {area:true, rows:2, placeholder:"Campaign-specific fact grounded in the excerpt."}),
+            EField("Source excerpt", ev.excerpt, v=>ev.excerpt=v, {area:true, rows:2, placeholder:"Quoted or closely paraphrased passage from the cited source."}))));
+      };
+      drawEv();
+      const lifecycleLabel = item.evidence.length ? (item.evidenceStatus || "pending") : null;
+      return h("div",{class:"edit-card"},
+        h("div",{class:"edit-head"}, h("strong",{},`Campaign #${idx+1}${item.campaignId?" · "+item.campaignId:""}`), h("button",{class:"btn danger sm",type:"button",onclick:remove},"Remove campaign")),
+        h("div",{class:"grid2"},
+          EField("Date", item.date, v=>item.date=v, {placeholder:"YYYY-MM-DD, YYYY-MM, or YYYY"}),
+          EField("Campaign name", item.name, v=>item.name=v, {placeholder:"Unique campaign title"})),
+        EField("Source refs (comma-separated)", item.sources, v=>item.sources=v, {placeholder:"e.g. S1, S2"}),
+        EField("Summary", item.summary, v=>item.summary=v, {area:true, rows:3, placeholder:"Brief sourced summary referencing [S1], etc."}),
+        lifecycleLabel ? h("div",{class:"edit-stale"},
+          h("span",{},`Evidence status: ${lifecycleLabel} — saving edits never marks evidence current. After saving, review the exact campaign version in Campaign assessment to approve or reject.`)) : null,
+        h("div",{class:"edit-ev"},
+          h("div",{class:"edit-head"}, h("strong",{},"Campaign evidence (for Diamond assessments)"), h("button",{class:"btn sm",type:"button",onclick:()=>{ item.evidence.push({element:"adversary",sourceRef:"",text:"",excerpt:""}); drawEv(); }},"+ Add evidence")),
+          evWrap));
+    },
+    ()=>({campaignId:"",originName:"",isNew:true,date:"",name:"",sources:"",summary:"",evidence:[]}));
+
+  const sourcesEditor = makeListEditor("+ Add source", editDraft.sources, "No sources added.",
+    (item, idx, remove)=>h("div",{class:"edit-card"},
+      h("div",{class:"edit-head"}, h("strong",{},`Source #${idx+1}${item.ref?" · "+item.ref:""}`), h("button",{class:"btn danger sm",type:"button",onclick:remove},"Remove source")),
+      h("div",{class:"grid2"},
+        EField("Ref", item.ref, v=>item.ref=v, {placeholder:"e.g. S1"}),
+        EField("Date (YYYY-MM-DD, YYYY-MM, or YYYY)", item.date, v=>item.date=v, {placeholder:"2026-10-14"})),
+      h("div",{class:"grid2"},
+        EField("Publisher", item.publisher, v=>item.publisher=v, {placeholder:"e.g. CISA"}),
+        EField("Title (pipes allowed)", item.title, v=>item.title=v, {placeholder:"Exact report title"})),
+      h("div",{class:"grid2"},
+        EField("URL", item.url, v=>item.url=v, {placeholder:"https://..."}),
+        EField("Locator (optional)", item.locator||"", v=>item.locator=v, {placeholder:"e.g. p. 4, Section 2"}))),
+    ()=>({ref:"",date:"",publisher:"",title:"",url:""}));
+
   const fs=(title,...kids)=>h("fieldset",{class:"fs"},h("legend",{},title),...kids);
   const msg=h("div",{class:"msg",role:"status"});
   const form=h("form",{class:"form",onsubmit:e=>{e.preventDefault();save(msg);}},
     h("div",{}, h("div",{class:"eyebrow"},"Research administration"), h("h2",{style:"font:700 32px var(--display);margin:4px 0 0"}, isNew?"New actor profile":`Edit ${a.primaryName}`),
-      h("p",{class:"note"},"Leave anything you cannot source blank. Empty sections display as Research Required. Pipe-delimited fields take one entry per line.")),
+      h("p",{class:"note"},"Leave anything you cannot source blank. Empty sections display as Research Required. Structured fields safely preserve punctuation including | characters.")),
     fs("1 · Identification",
       h("div",{class:"grid2"}, F("f-name","Primary name (Microsoft)",a.primaryName,{hint:"Use the Microsoft weather-family name when one exists."}), F("f-country","Country",a.country||"CN",{select:Object.entries(COUNTRIES)})),
       h("div",{class:"grid2"}, F("f-ms","Microsoft name",a.msName), F("f-gid","MITRE group ID",a.mitreGroupId,{hint:"e.g. G1017"})),
-      F("f-aliases","Aliases · name | vendor",unpipes(a.aliases,["name","vendor"]),{area:true,code:true}),
+      h("div",{class:"f"}, h("label",{},"Aliases"), aliasesEditor),
       F("f-summary","Summary",a.identification?.summary,{area:true,rows:5}),
       h("div",{class:"grid2"}, F("f-first","First observed",a.identification?.firstObserved), F("f-idnotes","Naming notes",a.identification?.notes))),
     fs("2 · Attribution", F("f-sponsor","Sponsor",a.attribution?.sponsor,{area:true,rows:2}), F("f-conf","Confidence (with assessing body)",a.attribution?.confidence,{area:true,rows:2}), F("f-basis","Basis",a.attribution?.basis,{area:true,rows:3})),
     fs("3 · Strategic objectives", F("f-obj","Objectives",a.objectives,{area:true,rows:4})),
     fs("4 · Targeting", h("div",{class:"grid2"}, F("f-sectors","Sectors · one per line",lines(arr(a.targeting?.sectors).join("\n")).join("\n"),{area:true}), F("f-regions","Regions · one per line",arr(a.targeting?.regions).join("\n"),{area:true})), F("f-tnotes","Targeting notes",a.targeting?.notes,{area:true,rows:2})),
-    fs("5 · Capabilities", F("f-capsum","Capability assessment",a.capabilities?.summary,{area:true,rows:4}), F("f-sw","Software · id | name | type",unpipes(a.capabilities?.software,["id","name","type"]),{area:true,code:true})),
-    fs("6 · MITRE ATT&CK", F("f-attack","Techniques · T-id | name | source",unpipes(a.attack,["id","name","source"]),{area:true,code:true,rows:8})),
-    fs("7 · Campaign history", h("p",{class:"note"},"Unchanged uniquely named campaigns preserve recorded evidence. Changing date, summary or source refs marks evidence stale. Renaming or removing a campaign removes that record and its evidence."), F("f-camp","Campaigns · date | name | summary | source refs (comma-separated)",unpipes(a.campaigns,["date","name","summary","sources"]),{area:true,code:true,rows:6})),
+    fs("5 · Capabilities", F("f-capsum","Capability assessment",a.capabilities?.summary,{area:true,rows:4}), h("div",{class:"f"}, h("label",{},"Software"), softwareEditor)),
+    fs("6 · MITRE ATT&CK", h("p",{class:"note"},"Valid tactic slugs: "+VALID_TACTICS.join(", ")+"."), attackEditor),
+    fs("7 · Campaign history", h("p",{class:"note"},"Pure rename preserves history and marks retained evidence stale. Editing date, summary, source refs, or referenced source metadata marks evidence stale. Adding, editing, deleting, or reordering evidence never clears staleness; save first, then explicitly review the exact saved version in Campaign assessment."), campaignsEditor),
     fs("8 · Diamond Model", h("div",{class:"grid2"}, F("f-dadv","Adversary",a.diamond?.adversary,{area:true,rows:3}), F("f-dcap","Capability",a.diamond?.capability,{area:true,rows:3}), F("f-dinf","Infrastructure",a.diamond?.infrastructure,{area:true,rows:3}), F("f-dvic","Victim",a.diamond?.victim,{area:true,rows:3})), h("div",{class:"grid2"}, F("f-dsp","Socio-political axis",a.diamond?.socioPolitical,{area:true,rows:2}), F("f-dtech","Technology axis",a.diamond?.technology,{area:true,rows:2}))),
     fs("9 · Intelligence gaps", F("f-gaps","Gaps · one per line",arr(a.gaps).join("\n"),{area:true,rows:5})),
     fs("10 · Operational implications", F("f-jipoe","JIPOE",a.implications?.jipoe,{area:true,rows:5}), F("f-jcc2","JCC2",a.implications?.jcc2,{area:true,rows:5})),
-    fs("11 · Dated sources", F("f-src","Sources · ref | date (YYYY-MM-DD) | publisher | title | url",unpipes(a.sources,["ref","date","publisher","title","url"]),{area:true,code:true,rows:6,hint:"A source without a date keeps this section at Partial."})),
-    h("div",{class:"bar"}, h("button",{class:"btn primary",type:"submit"}, isNew?"Create profile":"Save changes"), h("button",{class:"btn",type:"button",onclick:()=>{ S.view = isNew?"list":"profile"; render(); }},"Cancel"),
+    fs("11 · Dated sources", h("p",{class:"note"},"A source without a date keeps this section at Partial."), sourcesEditor),
+    h("div",{class:"bar"}, h("button",{class:"btn primary",type:"submit"}, isNew?"Create profile":"Save changes"), h("button",{class:"btn",type:"button",onclick:()=>{ editDraft=null; S.view = isNew?"list":"profile"; render(); }},"Cancel"),
       !isNew ? h("button",{class:"btn danger",type:"button",id:"del",onclick:e=>confirmDelete(e.currentTarget,a.id,msg)},"Delete profile") : null, msg));
   app.append(form);
 }
@@ -624,37 +761,93 @@ async function save(msg){
   const gid=val("f-gid").trim();
   if (gid && !/^G\d{4}$/.test(gid)){ msg.className="msg err"; msg.textContent="MITRE group ID must match G#### (e.g. G1017)."; return; }
   const prev=S.editing;
+  const draft=editDraft || initEditDraft(prev);
   const id=prev?.id || slug(name);
   if (!prev && S.actors.has(id)){ msg.className="msg err"; msg.textContent=`A profile with the id "${id}" already exists. Open and edit it instead.`; return; }
-  let camp=pipes(val("f-camp"),["date","name","summary","sources"]).map(c=>({...c, sources:c.sources?c.sources.split(",").map(x=>x.trim()).filter(Boolean):[]}));
-  try{camp=mergeCampaignEdits(arr(prev?.campaigns),camp);}catch(e){msg.className="msg err";msg.textContent=e.message;return;}
-  const srcs=pipes(val("f-src"),["ref","date","publisher","title","url"]).filter(x=>x.url||x.title||x.ref).map(source=>{
-    const prior=arr(prev?.sources).find(row=>row.ref===source.ref&&row.url===source.url);
-    return {...prior,...source};
-  });
+
+  const aliases = draft.aliases.map(x=>({...x, name:s(x.name), vendor:s(x.vendor)})).filter(x=>x.name||x.vendor);
+  for (const al of aliases){
+    if (!al.name){ msg.className="msg err"; msg.textContent="Each alias requires a non-empty name."; return; }
+  }
+  const software = draft.software.map(x=>({...x, id:s(x.id), name:s(x.name), type:s(x.type)})).filter(x=>x.id||x.name||x.type);
+  for (const sw of software){
+    if ((sw.id && !/^S\d{4}$/.test(sw.id)) || !sw.name || !sw.type){ msg.className="msg err"; msg.textContent="Each software item requires an optional S#### ID, non-empty name, and non-empty type."; return; }
+  }
+  const attack = draft.attack.map(x=>({
+    ...x,
+    id:s(x.id),
+    name:s(x.name),
+    source:s(x.source),
+    tactics:String(x.tactics||"").split(",").map(t=>t.trim()).filter(Boolean),
+  })).filter(x=>x.id||x.name||x.source||x.tactics.length);
+  for (const t of attack){
+    if (!/^T\d{4}(\.\d{3})?$/.test(t.id) || !t.name || !t.source || t.tactics.some(tc=>!VALID_TACTIC_SET.has(tc))){
+      msg.className="msg err"; msg.textContent=`Invalid ATT&CK technique "${t.id||t.name||"(unnamed)"}". Require T####[.###] ID, name, source, and valid tactics.`; return;
+    }
+  }
+  const srcs = draft.sources.map(x=>{
+    const next={...x, ref:s(x.ref), date:s(x.date), publisher:s(x.publisher), title:s(x.title), url:s(x.url)};
+    if (x.locator !== undefined) { const loc=s(x.locator); if (loc) next.locator=loc; else delete next.locator; }
+    return next;
+  }).filter(x=>x.url||x.title||x.ref||x.publisher||x.date);
   const refs=new Set();
   for (const src of srcs){
-    if (!safeUrl(src.url)){ msg.className="msg err"; msg.textContent=`Source ${src.ref||src.title||"(unnamed)"} requires an http(s) URL.`; return; }
-    if (s(src.date) && !validDate(src.date)){ msg.className="msg err"; msg.textContent=`Source ${src.ref||src.url} has an invalid date "${src.date}". Use YYYY-MM-DD, YYYY-MM, or YYYY.`; return; }
-    if (s(src.ref)){
+    if (!validEditorUrl(src.url)){ msg.className="msg err"; msg.textContent=`Source ${src.ref||src.title||"(unnamed)"} requires an http(s) URL without embedded credentials.`; return; }
+    if (src.date && !validDate(src.date)){ msg.className="msg err"; msg.textContent=`Source ${src.ref||src.url} has an invalid date "${src.date}". Use YYYY-MM-DD, YYYY-MM, or YYYY.`; return; }
+    if (src.ref){
       if (refs.has(src.ref)){ msg.className="msg err"; msg.textContent=`Duplicate source ref "${src.ref}". Give each source a unique ref.`; return; }
       refs.add(src.ref);
     }
   }
-  for (const c of camp){
-    if (!s(c.name) || !s(c.summary)){ msg.className="msg err"; msg.textContent="Every campaign entry requires both a name and a summary."; return; }
+  const rawCamp = draft.campaigns.map(c=>{
+    const next={
+      ...c,
+      date:s(c.date),
+      name:s(c.name),
+      summary:s(c.summary),
+      sources:String(c.sources||"").split(",").map(x=>x.trim()).filter(Boolean),
+      evidence:arr(c.evidence).map(e=>{
+        const nextEv={...e, element:s(e.element), sourceRef:s(e.sourceRef), text:s(e.text), excerpt:s(e.excerpt)};
+        const scopeVal=s(e.scope);
+        if (scopeVal) nextEv.scope=scopeVal; else delete nextEv.scope;
+        const locVal=s(e.locator);
+        if (locVal) nextEv.locator=locVal; else delete nextEv.locator;
+        if (scopeVal==="campaign" && s(c.campaignId)) {
+          if (!s(nextEv.campaignScope)) nextEv.campaignScope=s(c.campaignId);
+          if (!s(nextEv.actorScope)) nextEv.actorScope=id;
+          if (!s(nextEv.claimType)) nextEv.claimType="source_reported_fact";
+        }
+        return nextEv;
+      }).filter(e=>e.sourceRef||e.text||e.excerpt),
+    };
+    if (!next.campaignId) delete next.campaignId;
+    if (!next.originName) delete next.originName;
+    if (!next.isNew) delete next.isNew;
+    return next;
+  }).filter(c=>c.name||c.summary||c.date||c.sources.length||c.evidence.length);
+  for (const c of rawCamp){
+    if (!c.name || !c.summary){ msg.className="msg err"; msg.textContent="Every campaign entry requires both a name and a summary."; return; }
     for (const sr of c.sources) if (!refs.has(sr)){ msg.className="msg err"; msg.textContent=`Campaign "${c.name}" cites unknown source ref "${sr}".`; return; }
+    if (c.evidence.length > 40){ msg.className="msg err"; msg.textContent=`Campaign "${c.name}" exceeds the 40-evidence limit.`; return; }
+    for (const e of c.evidence){
+      if (!DIAMOND_ELEMENTS.includes(e.element) || !e.text || !e.excerpt || !c.sources.includes(e.sourceRef) || !refs.has(e.sourceRef)){
+        msg.className="msg err"; msg.textContent=`Campaign "${c.name}" has incomplete evidence: require element, text, excerpt, and a sourceRef listed on that campaign.`; return;
+      }
+    }
   }
+  let mergedCamp;
+  try{ mergedCamp = mergeCampaignEdits(arr(prev?.campaigns), rawCamp, { actorId: id, previousSources: arr(prev?.sources), nextSources: srcs }); }
+  catch(e){ msg.className="msg err"; msg.textContent=e.message; return; }
   const doc={
     ...(prev||{}), id, primaryName:name, msName:val("f-ms").trim(), country:val("f-country"), mitreGroupId:gid,
-    aliases:pipes(val("f-aliases"),["name","vendor"]).filter(x=>x.name),
+    aliases,
     identification:{summary:val("f-summary").trim(), firstObserved:val("f-first").trim(), notes:val("f-idnotes").trim()},
     attribution:{sponsor:val("f-sponsor").trim(), confidence:val("f-conf").trim(), basis:val("f-basis").trim()},
     objectives:val("f-obj").trim(),
     targeting:{sectors:lines(val("f-sectors")), regions:lines(val("f-regions")), notes:val("f-tnotes").trim()},
-    capabilities:{summary:val("f-capsum").trim(), software:pipes(val("f-sw"),["id","name","type"]).filter(x=>x.name||x.id)},
-    attack:pipes(val("f-attack"),["id","name","source"]).filter(x=>x.id).map(x=>({...arr(prev?.attack).find(t=>t.id===x.id),...x})),
-    campaigns:camp,
+    capabilities:{summary:val("f-capsum").trim(), software},
+    attack,
+    campaigns: siteMode ? rawCamp : mergedCamp,
     diamond:{adversary:val("f-dadv").trim(), capability:val("f-dcap").trim(), infrastructure:val("f-dinf").trim(), victim:val("f-dvic").trim(), socioPolitical:val("f-dsp").trim(), technology:val("f-dtech").trim()},
     gaps:lines(val("f-gaps")),
     implications:{jipoe:val("f-jipoe").trim(), jcc2:val("f-jcc2").trim()},
@@ -674,12 +867,12 @@ async function save(msg){
       Object.assign(doc, result.actor);
     } else await db.doc("actors/"+id).set(JSON.parse(JSON.stringify(doc)));
     if (!siteMode) try{ await db.collection("audit").add({actorId:id, action:prev?"edit":"create", at:doc.updatedAt, by:S.uid||""}); }catch(_){}
-    S.actors.set(id, doc); S.editing=null; S.view="profile"; S.id=id; history.replaceState(null,"","#"+id); render(); toast(prev?"Profile saved":"Profile created");
+    S.actors.set(id, doc); S.editing=null; editDraft=null; S.view="profile"; S.id=id; history.replaceState(null,"","#"+id); render(); toast(prev?"Profile saved":"Profile created");
   }catch(e){ msg.className="msg err"; msg.textContent = siteMode ? e.message : e?.code==="invalid_argument" ? "Save refused. Only editors of this encyclopedia can change profiles." : e?.code==="quota_exceeded" ? "Storage is full. Delete unused profiles, then save again." : "Save failed. Check your connection and try again."; }
 }
 function confirmDelete(btn,id,msg){
   if (btn.dataset.armed!=="1"){ btn.dataset.armed="1"; btn.textContent="Confirm delete"; msg.className="msg err"; msg.textContent="This permanently removes the profile for every viewer."; return; }
-  (siteMode ? siteRequest("DELETE", {id, expectedRevision:S.actors.get(id)?._revision || 0}) : db.doc("actors/"+id).delete()).then(async()=>{ if (!siteMode) try{ await db.collection("audit").add({actorId:id,action:"delete",at:new Date().toISOString(),by:S.uid||""}); }catch(_){} S.actors.delete(id); S.cmp=S.cmp.filter(x=>x!==id); go("list"); toast("Profile deleted"); })
+  (siteMode ? siteRequest("DELETE", {id, expectedRevision:S.actors.get(id)?._revision || 0}) : db.doc("actors/"+id).delete()).then(async()=>{ if (!siteMode) try{ await db.collection("audit").add({actorId:id,action:"delete",at:new Date().toISOString(),by:S.uid||""}); }catch(_){} S.actors.delete(id); S.cmp=S.cmp.filter(x=>x!==id); editDraft=null; go("list"); toast("Profile deleted"); })
     .catch(e=>{ msg.textContent=siteMode ? e.message : "Delete failed. Only editors can delete profiles."; });
 }
 
@@ -805,34 +998,53 @@ function renderResearch(){
       h("p",{role:"status","aria-live":"polite"},current.loading?"Loading research…":researchActive(job)?"Research run in progress.":draft?"Research draft ready for review.":""),
       current.error||job?.error?h("div",{class:"rr-box",role:"alert"},current.error||job.error):null):null));
   if(!draft)return;
-  const sources=[...arr(a.sources),...draft.sources];
-  const panel=h("div",{class:"form"},h("h3",{},"Review suggested changes"),h("p",{},...researchCited(draft.summary,sources)));
+  const conflicts=findCitationConflicts(a,draft);
+  const hasTypedBindings=Array.isArray(draft.findings)&&Array.isArray(draft.sectionBindings);
+  const currentSources=arr(a.sources);
+  const proposedSources=arr(draft.sources);
+  if(conflicts.length){
+    app.append(h("div",{class:"form"},
+      h("h3",{},"Review blocked — citation conflict"),
+      h("div",{class:"rr-box",role:"alert"},
+        `Research draft citation reference(s) conflict with existing actor sources (${conflicts.map(c=>c.ref).join(", ")}). Review display and staging are blocked so an existing URL can never be shown for a new claim. Start a fresh research draft.`),
+      h("ul",{class:"tight"},conflicts.map(c=>h("li",{},`${c.ref}: ${c.reason}`)))));
+    return;
+  }
+  const panel=h("div",{class:"form"},h("h3",{},"Review suggested changes"),h("p",{},...researchCited(draft.summary,proposedSources)));
   for(const [category,label] of [["actor-reporting","Reported activity"],["taxonomy","ATT&CK taxonomy"],["uncertain","Unresolved findings"]]){
     const findings=arr(draft.findings).filter(f=>f.category===category);
     if(findings.length) panel.append(h("section",{class:"fs"},h("h4",{},label),h("ul",{class:"tight"},findings.map(f=>
-      h("li",{},...researchCited(f.claim,sources),h("p",{class:"note"},"Confidence "+f.confidence+" · Gap "+(f.gap||"unspecified")))))));
+      h("li",{},...researchCited(f.claim,proposedSources),h("p",{class:"note"},"Confidence "+f.confidence+" · Gap "+(f.gap||"unspecified")))))));
   }
-  if(draft.cautions.length) panel.append(h("div",{class:"rr-box"},h("strong",{},"Research cautions"),h("ul",{},draft.cautions.map(t=>h("li",{},...researchCited(t,sources))))));
+  if(draft.cautions.length) panel.append(h("div",{class:"rr-box"},h("strong",{},"Research cautions"),h("ul",{},draft.cautions.map(t=>h("li",{},...researchCited(t,proposedSources))))));
   const available=intelligenceChanges(a,draft), stale=a._revision!==job.baseRevision;
   const suggestions=SECTIONS.filter(([key])=>available.includes(key));
-  if(!draft.findings)panel.append(h("p",{class:"note"},"This earlier draft predates reporting and taxonomy labels. Review the evidence or generate a fresh draft before applying."));
+  if(!hasTypedBindings)panel.append(h("p",{class:"note",role:"alert"},"This earlier draft predates typed findings and sectionBindings. Generate a fresh draft before applying."));
   if(stale)panel.append(h("p",{role:"alert"},"The profile revision changed. Start fresh research to apply changes."));
   if(!suggestions.length)panel.append(h("p",{},"No changed sections to review."));
   for(const [key,label] of suggestions){
-    panel.append(h("fieldset",{class:"fs"},h("legend",{},label),h("label",{},h("input",{type:"checkbox",disabled:stale||!!current.pending||!draft.findings,checked:current.selected.has(key),onchange:e=>{
+    let sectionError="";
+    if(hasTypedBindings){
+      try{validateResearchGrounding(draft,{actor:a,sectionsToCheck:[key],refPattern:CITATION_REF_RE});}
+      catch(error){sectionError=error.message;current.selected.delete(key);}
+    }
+    const blocked=stale||!!current.pending||!hasTypedBindings||!!sectionError;
+    panel.append(h("fieldset",{class:"fs"},h("legend",{},label),
+      sectionError?h("p",{class:"msg err",role:"alert"},"Withheld (insufficiently evidenced / review-only): "+sectionError):null,
+      h("label",{},h("input",{type:"checkbox",disabled:blocked,checked:!sectionError&&current.selected.has(key),onchange:e=>{
       if(e.target.checked)current.selected.add(key);else current.selected.delete(key);
       document.getElementById("review-intelligence").disabled=!current.selected.size;
     }})," Select this replacement"),
-      h("div",{class:"grid2"},h("div",{},h("h4",{},"Current"),researchValue(a[key],sources)),h("div",{},h("h4",{},"Proposed"),researchValue(draft.sections[key],sources)))));
+      h("div",{class:"grid2"},h("div",{},h("h4",{},"Current"),researchValue(a[key],currentSources)),h("div",{},h("h4",{},"Proposed"),researchValue(draft.sections[key],proposedSources)))));
   }
-  panel.append(h("h3",{},"Research sources"),h("ol",{class:"tight"},draft.sources.map(source=>h("li",{},galaxyLink(source.url,"["+source.ref+"] "+source.title),
+  panel.append(h("h3",{},"Research sources"),h("ol",{class:"tight"},proposedSources.map(source=>h("li",{},galaxyLink(source.url,"["+source.ref+"] "+source.title),
     h("p",{class:"note"},source.publisher+" · Published "+(source.date||"date unverified")+" · Research access "+(source.accessedAt||"date unrecorded"))))));
   if(current.pending){
     panel.append(h("p",{},"Confirm replacement of the checked sections in your private profile. Existing citations remain available."),
       h("button",{class:"btn primary",disabled:current.saving,onclick:()=>applyIntelligence(current)},"Apply selected changes"),
       h("button",{class:"btn",disabled:current.saving,onclick:()=>{current.pending=null;render();}},"Back to section selection"));
   }else{
-    panel.append(h("button",{id:"review-intelligence",class:"btn primary",disabled:stale||!current.selected.size||!draft.findings,onclick:()=>{
+    panel.append(h("button",{id:"review-intelligence",class:"btn primary",disabled:stale||!current.selected.size||!hasTypedBindings,onclick:()=>{
       try{current.pending=stageIntelligence(a,job,current.selected);current.error="";}
       catch(error){current.error=error.message;}
       render();
@@ -880,7 +1092,7 @@ async function assessmentApi(path='',body){
  let data;try{data=await r.json();}catch{throw new Error('Assessment service is unavailable.');}if(!r.ok)throw new Error(data.error||'Assessment failed.');return data;
 }
 async function openAssessments(actorId){
- const state=assessmentState={actorId,campaign:'',draft:null,saved:[],error:'',busy:false,rationale:'',ack:false};S.view='assessments';render();
+ const state=assessmentState={actorId,campaign:'',draft:null,saved:[],error:'',busy:false,rationale:'',ack:false,evRationale:'',evConfirm:false};S.view='assessments';render();
  if(siteMode&&S.admin)try{state.saved=(await assessmentApi('?actor='+encodeURIComponent(actorId))).assessments;if(assessmentState===state)render();}catch(e){state.error=e.message;if(assessmentState===state)render();}
 }
 async function generateAssessment(){
@@ -893,17 +1105,80 @@ async function reviewAssessment(action){
  try{state.draft=(await assessmentApi('',{action,id:state.draft.id,expectedRevision:state.draft.revision,rationale:state.rationale,acknowledgeUnknowns:state.ack})).assessment;}
  catch(e){state.error=e.message;}finally{state.busy=false;if(assessmentState===state)render();}
 }
+async function reviewSavedCampaignEvidence(decision){
+ const state=assessmentState,a=S.actors.get(state.actorId);
+ const camp=arr(a?.campaigns).find(c=>c.name===state.campaign);
+ if(!camp||!siteMode||!S.admin)return;
+ state.busy=true;state.error='';render();
+ try{
+  const contextVersion=computeCampaignContextVersion(a.id,camp,arr(a.sources));
+  const evidenceVersion=computeCampaignEvidenceVersion(arr(camp.evidence));
+  const result=await siteRequest('PUT',{
+   action:'review-campaign-evidence',
+   actorId:a.id,
+   expectedRevision:a._revision||0,
+   campaignId:camp.campaignId||undefined,
+   campaignName:camp.name,
+   expectedContextVersion:contextVersion,
+   expectedEvidenceVersion:evidenceVersion,
+   decision,
+   confirmFullSet:state.evConfirm,
+   rationale:state.evRationale,
+  });
+  S.actors.set(result.actor.id,result.actor);
+  state.evRationale='';state.evConfirm=false;
+  state.draft=createCampaignAssessmentDraft(result.actor,camp.name);
+  toast(decision==='approve'?'Campaign evidence reviewed as current':'Campaign evidence marked rejected');
+ }catch(e){state.error=e.message;}
+ finally{state.busy=false;if(assessmentState===state)render();}
+}
 function renderAssessments(){
  const state=assessmentState,a=S.actors.get(state?.actorId);if(!a)return app.append(RR('Actor unavailable'));
  const campaigns=arr(a.campaigns);if(!state.campaign&&campaigns.length)state.campaign=campaigns[0].name;
+ const selectedCamp=campaigns.find(c=>c.name===state.campaign)||null;
+ const selectedEv=arr(selectedCamp?.evidence);
+ const selectedCtx=selectedCamp?computeCampaignContextVersion(a.id,selectedCamp,arr(a.sources)):null;
+ const selectedEvVer=selectedCamp?computeCampaignEvidenceVersion(selectedEv):null;
+ const selectedValid=Boolean(selectedCamp&&isValidEvidenceReview(a,selectedCamp));
+ const selectedStatus=!selectedEv.length?'absent':selectedValid?'current':(selectedCamp?.evidenceStatus==='rejected'?'rejected':(selectedCamp?.evidenceStatus==='stale'||selectedCamp?.evidenceStatus==='current'?'stale':'pending'));
  app.append(h('button',{class:'btn',onclick:()=>openProfile(a.id)},'← Profile'),h('h2',{},'Campaign assessment · '+a.primaryName),h('p',{},'Curated evidence first. Generate a separate review draft at no API cost. Unknown elements remain Research Required; accepting an assessment never changes a profile.'),
- h('label',{for:'assessment-campaign'},'Documented campaign'),h('select',{id:'assessment-campaign',disabled:state.busy,onchange:e=>state.campaign=e.target.value},campaigns.map(c=>h('option',{value:c.name,selected:state.campaign===c.name},c.name))),
+ h('label',{for:'assessment-campaign'},'Documented campaign'),h('select',{id:'assessment-campaign',disabled:state.busy,onchange:e=>{state.campaign=e.target.value;state.evRationale='';state.evConfirm=false;render();}},campaigns.map(c=>h('option',{value:c.name,selected:state.campaign===c.name},c.name))),
  h('button',{class:'btn primary',disabled:state.busy||!campaigns.length,onclick:generateAssessment},state.busy?'Working…':'Generate assessment'));
  if(!campaigns.length)app.append(RR('Add a documented campaign with dated sources before generating an assessment.'));
- if(state.error)app.append(h('p',{role:'alert'},state.error));
+ if(state.error)app.append(h('p',{role:'alert',class:'msg err'},state.error));
+ if(selectedCamp&&selectedEv.length){
+  const srcMatches=(ref)=>arr(a.sources).filter(s=>String(s?.ref||"").trim()===String(ref||"").trim());
+  const evChecks=selectedEv.map(ev=>{
+   const ms=srcMatches(ev?.sourceRef);
+   return ms.length===1?validateCampaignEvidenceItem(a,selectedCamp,ev,ms[0]):{ok:false,code:'invalid_source',reason:`Evidence source "${ev?.sourceRef||""}" is missing or ambiguous.`};
+  });
+  const ineligibleCount=evChecks.filter(ch=>!ch.ok).length;
+  const reviewCard=h('section',{class:'card'},
+   h('h3',{},`Campaign evidence lifecycle · ${selectedStatus.toUpperCase()}`),
+   h('p',{class:'note'},`Context ${selectedCtx} · Evidence ${selectedEvVer} · ${selectedEv.length} item(s)`+(selectedCamp.evidenceReview?` · Last review: ${selectedCamp.evidenceReview.status} by ${selectedCamp.evidenceReview.reviewer} at ${selectedCamp.evidenceReview.reviewedAt}`:'')),
+   ineligibleCount?h('p',{class:'msg err',role:'alert'},`${ineligibleCount} item(s) are ineligible for campaign approval and remain unknown until corrected (explicit campaign scope, exact campaignId, locator, and excerpt support required).`):null,
+   h('ul',{class:'tight'},selectedEv.map((ev,i)=>h('li',{},
+    h('strong',{},ev.element.toUpperCase()+' · ['+ev.sourceRef+']'+(ev.scope?' · scope: '+ev.scope:' · scope: unset')+' '),
+    ev.text,
+    h('p',{class:'note'},ev.excerpt),
+    !evChecks[i].ok?h('p',{class:'msg err',role:'alert'},'Ineligible for campaign approval: '+evChecks[i].reason):null))));
+  if(siteMode&&S.admin&&!selectedValid){
+   reviewCard.append(
+    h('div',{class:'edit-ev'},
+     h('h4',{},'Review & revalidate saved campaign evidence'),
+     h('p',{class:'note'},'Approving binds this exact saved campaign context and full evidence set to your account. Pending, stale, rejected, or unreviewed legacy evidence never produces sourced_fact claims until approved here.'),
+     h('label',{for:'ev-review-rationale'},'Evidence review rationale (10–2,000 chars)'),
+     h('textarea',{id:'ev-review-rationale',rows:3,maxlength:2000,disabled:state.busy,oninput:e=>state.evRationale=e.target.value},state.evRationale),
+     h('label',{},h('input',{id:'ev-review-confirm',type:'checkbox',checked:state.evConfirm,disabled:state.busy,onchange:e=>state.evConfirm=e.target.checked}),' I reviewed all remaining evidence items and cited sources against this exact saved campaign version.'),
+     h('div',{style:'display:flex;gap:8px;flex-wrap:wrap'},
+      h('button',{class:'btn primary',type:'button',id:'ev-approve-btn',disabled:state.busy,onclick:()=>reviewSavedCampaignEvidence('approve')},'Approve evidence set'),
+      h('button',{class:'btn danger',type:'button',id:'ev-reject-btn',disabled:state.busy,onclick:()=>reviewSavedCampaignEvidence('reject')},'Reject / dispute evidence'))));
+  }
+  app.append(reviewCard);
+ }
  if(state.saved.length)app.append(h('h3',{},'Saved assessments'),...state.saved.map(d=>h('button',{class:'btn',onclick:()=>{state.draft=d;state.rationale=d.review?.rationale||'';state.ack=false;render();}},d.campaign+' · '+d.status+(d.isStale?' · stale':''))));
  const d=state.draft;if(!d)return;
- app.append(h('h3',{},d.campaign+' · '+d.status),h('p',{},d.campaignSummary),...Object.entries(d.diamond).map(([key,value])=>h('section',{class:'card'},h('h3',{},key),...value.claims.map(c=>h('div',{},h('strong',{},c.classification+' · '+c.confidence),h('p',{},c.text),h('p',{},c.evidence_excerpt),h('p',{class:'note'},c.confidence_rationale),h('p',{},c.source_ids.join(', ')+' · '+(c.source_date||'Date unknown')))))),
+ app.append(h('h3',{},d.campaign+' · '+d.status+(d.evidenceLifecycle?' · evidence '+d.evidenceLifecycle.status:'')),h('p',{},d.campaignSummary),...Object.entries(d.diamond).map(([key,value])=>h('section',{class:'card'},h('h3',{},key),...value.claims.map(c=>h('div',{},h('strong',{},c.classification+' · '+c.confidence+(c.review_status?' · '+c.review_status:'')),h('p',{},c.text),h('p',{},c.evidence_excerpt),h('p',{class:'note'},c.confidence_rationale),h('p',{},c.source_ids.join(', ')+' · '+(c.source_date||'Date unknown')))))),
  h('h3',{},'JIPOE planning prompts · analyst inference'),...d.jipoe.operational_implications.map(x=>h('p',{},x.text)),h('h4',{},'Suggested PIRs / EEIs'),h('ul',{},[...d.jipoe.pirs,...d.jipoe.eeis].map(x=>h('li',{},x))),h('h4',{},'Sources'),h('ul',{},d.sources.map(x=>h('li',{},galaxyLink(x.url,'['+x.ref+'] '+x.title+' · '+x.date)))),h('ul',{},d.cautions.map(x=>h('li',{},x))));
  app.append(h('button',{class:'btn',onclick:()=>downloadReport([a],'markdown',d)},'Export assessment report'),h('button',{class:'btn',onclick:()=>downloadReport([a],'json',d)},'Export assessment JSON'));
  if(d.id&&d.status==='draft')app.append(h('label',{for:'assessment-review'},'Review notes / analytic edits (retained in audit history)'),h('textarea',{id:'assessment-review',rows:4,maxlength:6000,disabled:state.busy,oninput:e=>state.rationale=e.target.value},state.rationale),h('label',{},h('input',{type:'checkbox',checked:state.ack,disabled:state.busy,onchange:e=>state.ack=e.target.checked}),' I reviewed the cited evidence and acknowledge all remaining unknowns.'),h('button',{class:'btn',disabled:state.busy||d.isStale,onclick:()=>reviewAssessment('revise')},'Save review notes'),h('button',{class:'btn primary',disabled:state.busy||d.isStale,onclick:()=>reviewAssessment('approve')},'Accept assessment'));

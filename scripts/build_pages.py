@@ -7,8 +7,9 @@ Usage: python3 scripts/build_pages.py   (run from the repo root)
   plus the home-screen app tags (manifest, iOS icon, service worker in sw.js).
 - data/bundle.json: every actor record plus scenarios, which the page loads in read-only mode when
   the claude.ai database is not available.
+- sw.js: stamps a deterministic content-addressed CACHE id over all CORE assets.
 """
-import glob, json
+import glob, hashlib, json, os, re
 
 RESET = (":root{color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}"
          "body{margin:0;font:14px/1.5 system-ui,-apple-system,'Segoe UI',sans-serif}"
@@ -32,4 +33,36 @@ for f, s in zip(sorted(glob.glob("data/scenarios/*.json")), scen):
     s.setdefault("id", f.split("/")[-1][:-5])
 exported = max((a.get("updatedAt", "") for a in actors), default="")[:10]
 json.dump({"exported": exported, "actors": actors, "scenarios": scen}, open("data/bundle.json", "w", encoding="utf-8"), separators=(",", ":"))
-print(f"index.html written; bundle: {len(actors)} actors, {len(scen)} scenarios, exported {exported}")
+
+def stamp_sw_cache(sw_path="sw.js"):
+    if not os.path.exists(sw_path):
+        return None
+    text = open(sw_path, encoding="utf-8").read()
+    m_core = re.search(r"const\s+CORE\s*=\s*\[(.*?)\];", text, re.S)
+    if not m_core:
+        raise ValueError("CORE array not found in sw.js")
+    assets = re.findall(r"""["']([^"']+)["']""", m_core.group(1))
+    h = hashlib.sha256()
+    integrity_lines = []
+    for asset in assets:
+        disk = "index.html" if asset == "./" else asset
+        raw = open(disk, "rb").read()
+        h.update(f"{asset}\0{len(raw)}\0".encode("utf-8"))
+        h.update(raw)
+        asset_sha = hashlib.sha256(raw).hexdigest()
+        integrity_lines.append(f"  '{asset}': '{len(raw)}:{asset_sha}',")
+    cache_id = f"cte-v3-{h.hexdigest()[:12]}"
+    updated, count = re.subn(r"const\s+CACHE\s*=\s*'[^']+';", f"const CACHE = '{cache_id}';", text, count=1)
+    if count != 1:
+        raise ValueError("CACHE declaration not found in sw.js")
+    manifest_block = "const CORE_INTEGRITY = {\n" + "\n".join(integrity_lines) + "\n};"
+    updated, icount = re.subn(r"const\s+CORE_INTEGRITY\s*=\s*\{.*?\};", manifest_block, updated, count=1, flags=re.S)
+    if icount != 1:
+        raise ValueError("CORE_INTEGRITY declaration not found in sw.js")
+    if updated != text:
+        open(sw_path, "w", encoding="utf-8").write(updated)
+    return cache_id
+
+cache_id = stamp_sw_cache()
+extra = f"; sw cache={cache_id}" if cache_id else ""
+print(f"index.html written; bundle: {len(actors)} actors, {len(scen)} scenarios, exported {exported}{extra}")

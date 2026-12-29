@@ -49,7 +49,7 @@ GROUP_RE = re.compile(r"G\d{4}")
 TECH_RE = re.compile(r"T\d{4}(\.\d{3})?")
 TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z")
 DATE_PREFIX_RE = re.compile(r"^((19|20)\d{2})(?:-(\d{2})(?:-(\d{2}))?)?(?:\s*\([^)]+\))?$")
-CITE_RE = re.compile(r"\[(S\d+|R-[0-9a-f]{8}-\d+|MS|M)\]")
+CITE_RE = re.compile(r"\[(S\d+|R-(?:[0-9a-f]{8}|[0-9a-f]{32})-\d+|MS|M)\]")
 
 errors, warnings = [], []
 in_actions = os.environ.get("GITHUB_ACTIONS") == "true"
@@ -179,12 +179,56 @@ def check_actor(a, seen, all_ids):
         c_srcs = c.get("sources")
         if not isinstance(c_srcs, list):
             error(cw, "'sources' must be a list")
+            c_src_set = set()
         else:
             for sr in c_srcs:
                 if not isinstance(sr, str) or sr not in ref_set:
                     error(cw, f"cites source '{sr}' which is not in sources")
+            c_src_set = {sr for sr in c_srcs if isinstance(sr, str)}
+        if "campaignId" in c:
+            if not isinstance(c["campaignId"], str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{3,79}", c["campaignId"]):
+                error(cw, f"invalid campaignId '{c['campaignId']}'")
+        if "evidenceStatus" in c and c["evidenceStatus"] not in {"pending", "current", "stale", "rejected"}:
+            error(cw, f"invalid evidenceStatus '{c['evidenceStatus']}' (expected pending, current, stale, or rejected)")
+        if "evidenceReview" in c:
+            er = c["evidenceReview"]
+            if not isinstance(er, dict):
+                error(cw, "'evidenceReview' must be an object")
+            elif c.get("evidenceStatus") == "current":
+                for rk in ("status", "reviewer", "reviewedAt", "rationale", "contextVersion", "evidenceVersion"):
+                    if not isinstance(er.get(rk), str) or not er[rk].strip():
+                        error(cw, f"evidenceReview missing non-empty '{rk}'")
+        if "evidenceHistory" in c:
+            if not isinstance(c["evidenceHistory"], list) or len(c["evidenceHistory"]) > 50:
+                error(cw, "'evidenceHistory' must be a list with at most 50 entries")
+        if "evidence" in c:
+            ev_list = c["evidence"]
+            if not isinstance(ev_list, list) or len(ev_list) > 40:
+                error(cw, "'evidence' must be a list with at most 40 entries")
+            else:
+                for ei, ev in enumerate(ev_list):
+                    ew = f"{cw} evidence #{ei + 1}"
+                    if not isinstance(ev, dict):
+                        error(ew, "is not an object")
+                        continue
+                    if ev.get("element") not in {"adversary", "capability", "infrastructure", "victim"}:
+                        error(ew, f"invalid element '{ev.get('element')}'")
+                    if not isinstance(ev.get("text"), str) or not ev["text"].strip():
+                        error(ew, "missing non-empty text")
+                    if not isinstance(ev.get("excerpt"), str) or not ev["excerpt"].strip():
+                        error(ew, "missing non-empty excerpt")
+                    sr = ev.get("sourceRef")
+                    if not isinstance(sr, str) or sr not in c_src_set or sr not in ref_set:
+                        error(ew, f"sourceRef '{sr}' must be listed in campaign sources and actor sources")
 
-    body = json.dumps({k: v for k, v in a.items() if k not in ("sources", "provenance")})
+    if "campaignHistory" in a and (
+        not isinstance(a["campaignHistory"], list)
+        or len(a["campaignHistory"]) > 100
+        or any(not isinstance(h, dict) for h in a["campaignHistory"])
+    ):
+        error(where, "campaignHistory must be a list of at most 100 objects")
+
+    body = json.dumps({k: v for k, v in a.items() if k not in ("sources", "provenance", "campaignHistory")})
     for ref in sorted(set(CITE_RE.findall(body)) - ref_set):
         error(where, f"cites [{ref}] but has no source with that ref")
 
@@ -294,6 +338,31 @@ def main():
         root_html = open("index.html", encoding="utf-8").read()
         if f"<body>\n{app_html}\n</body>" not in root_html:
             error("index.html", "root index.html is out of sync with app/index.html; run scripts/build_pages.py")
+        imported_libs = re.findall(r"""from\s+["']\./(lib/[^"']+\.mjs)["']""", app_html)
+        sw_core = set()
+        if os.path.exists("sw.js"):
+            sw_text = open("sw.js", encoding="utf-8").read()
+            m_core = re.search(r"const\s+CORE\s*=\s*\[(.*?)\];", sw_text, re.S)
+            m_cache = re.search(r"const\s+CACHE\s*=\s*'(cte-v3-[0-9a-f]{12})';", sw_text)
+            if not m_cache:
+                error("sw.js", "missing build-bound CACHE id (expected cte-v3-<12hex>)")
+            if m_core:
+                sw_core = set(re.findall(r"""["']([^"']+)["']""", m_core.group(1)))
+            else:
+                error("sw.js", "missing CORE precache array")
+            m_int = re.search(r"const\s+CORE_INTEGRITY\s*=\s*\{(.*?)\};", sw_text, re.S)
+            if not m_int:
+                error("sw.js", "missing CORE_INTEGRITY manifest")
+            else:
+                int_map = dict(re.findall(r"""'([^']+)':\s*'([0-9]+:[0-9a-f]{64})'""", m_int.group(1)))
+                for asset in sorted(sw_core):
+                    if asset not in int_map:
+                        error("sw.js", f"CORE_INTEGRITY missing valid entry for '{asset}'")
+        for lib_path in imported_libs:
+            if not os.path.isfile(lib_path):
+                error("app/index.html", f"imports missing module '{lib_path}'")
+            if os.path.exists("sw.js") and lib_path not in sw_core:
+                error("sw.js", f"CORE is missing imported module '{lib_path}'")
 
     print(f"Checked {len(actors)} actors and {len(scenarios)} scenarios, exported {exported}.")
     return finish()
