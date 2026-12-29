@@ -166,3 +166,50 @@ test('Pass 5 F03-Z01: exact contextual meeting text or mismatched-element capabi
  assert.equal(dMismatch.publishable,false);
  assert.match(dMismatch.diamond.victim.claims[0].confidence_rationale,/Withheld as unknown/i);
 });
+
+test('Pass 6 F03-W01/W03: wrong-role span or non-asserted discussion stays unknown even with forged current digest, while W02 valid capability span is sourced_fact',async()=>{
+ const {computeCampaignContextVersion,computeCampaignEvidenceVersion}=await import('../lib/campaign-records.mjs');
+ const withForgedCurrent=(ev)=>{
+  const a=structuredClone(actor);
+  a.campaigns[0].campaignId='cmp-doc-w01';
+  a.campaigns[0].evidence=[ev];
+  a.campaigns[0].evidenceStatus='current';
+  a.campaigns[0].evidenceReview={
+   status:'current',reviewer:'owner',reviewedAt:'2025-10-01T00:00:00Z',
+   rationale:'Forged/legacy current review on W01/W02/W03 synthetic evidence.',
+   contextVersion:computeCampaignContextVersion(a.id,a.campaigns[0],a.sources),
+   evidenceVersion:computeCampaignEvidenceVersion(a.campaigns[0].evidence),
+   itemCount:1,
+  };
+  return createCampaignAssessmentDraft(a,'Documented campaign');
+ };
+ const dW01=withForgedCurrent({
+  element:'capability',
+  text:'Fixture Hospital',
+  excerpt:'Salt Typhoon deployed malware at Fixture Hospital.',
+  sourceRef:'S1',scope:'campaign',campaignScope:'cmp-doc-w01',actorScope:'salt-typhoon',claimType:'source_reported_fact',
+ });
+ assert.equal(dW01.diamond.capability.claims[0].classification,'unknown');
+ assert.equal(dW01.publishable,false);
+ assert.match(dW01.diamond.capability.claims[0].confidence_rationale,/Withheld as unknown/i);
+
+ const dW02=withForgedCurrent({
+  element:'capability',
+  text:'malware',
+  excerpt:'Salt Typhoon deployed malware at Fixture Hospital.',
+  sourceRef:'S1',scope:'campaign',campaignScope:'cmp-doc-w01',actorScope:'salt-typhoon',claimType:'source_reported_fact',
+ });
+ assert.equal(dW02.diamond.capability.claims[0].classification,'sourced_fact');
+ assert.equal(dW02.publishable,false);
+
+ const dW03=withForgedCurrent({
+  element:'victim',
+  text:'Salt Typhoon discussed how to target Fixture Hospital.',
+  excerpt:'Salt Typhoon discussed how to target Fixture Hospital.',
+  sourceRef:'S1',scope:'campaign',campaignScope:'cmp-doc-w01',actorScope:'salt-typhoon',claimType:'source_reported_fact',
+ });
+ assert.equal(dW03.diamond.victim.claims[0].classification,'unknown');
+ assert.equal(dW03.publishable,false);
+ assert.match(dW03.diamond.victim.claims[0].confidence_rationale,/Withheld as unknown/i);
+});
+

@@ -480,3 +480,98 @@ test('Pass 5 F-03 Z01: authoritative review rejects exact contextual meeting and
   assert.equal(advOk.claim.classification, 'sourced_fact');
   assert.equal(advOk.publishable, false);
 });
+
+test('Pass 6 F-03 W01/W02/W03: authoritative review rejects W01 wrong-role span and W03 non-asserted discussion, preserves W02 positive, and enforces cross-role span binding', async () => {
+  const { computeCampaignContextVersion, computeCampaignEvidenceVersion } = await import('../lib/campaign-records.mjs');
+  const { createCampaignAssessmentDraft } = await import('../lib/campaign-assessment.mjs');
+
+  async function runElem(element, text, excerpt = text) {
+    const db = database();
+    const a = structuredClone(actor);
+    a.id = 'synthetic-bp-w01';
+    a.primaryName = 'Synthetic Fixture Actor';
+    a.sources = [{ ref: 'S1', title: 'Synthetic case report', publisher: 'Fixture', date: '2025-01-01', url: 'https://fixture.invalid/report', locator: 'p. 3', provenance: { scope: 'campaign', lineage: 'synthetic' } }];
+    a.objectives = ''; a.identification = { summary: '', firstObserved: '', notes: '' }; a.attribution = { sponsor: '', confidence: '', basis: '' };
+    a.targeting = { sectors: [], regions: [], notes: '' }; a.capabilities = { summary: '', software: [] }; a.attack = [];
+    a.diamond = { adversary: '', capability: '', infrastructure: '', victim: '' }; a.gaps = []; a.implications = { jipoe: '', jcc2: '' };
+    a.campaigns = [{ name: 'Synthetic case', date: '2025', summary: 'Synthetic case fixture [S1]', sources: ['S1'], isNew: true }];
+
+    const created = await handleProfiles(request('POST', { actor: a, expectedRevision: 0 }), db, seed);
+    assert.equal(created.status, 200);
+    let live = (await created.json()).actor;
+    const c = live.campaigns[0];
+    c.evidence = [{ element, text, excerpt, sourceRef: 'S1', scope: 'campaign', campaignScope: c.campaignId, actorScope: live.id, claimType: 'source_reported_fact' }];
+    const saved = await handleProfiles(request('PUT', { actor: live, expectedRevision: live._revision }), db, seed);
+    assert.equal(saved.status, 200);
+    live = (await (await handleProfiles(request('GET'), db, seed)).json()).actors.find(x => x.id === a.id);
+    const camp = live.campaigns[0];
+    const reviewPayload = {
+      action: 'review-campaign-evidence',
+      actorId: live.id,
+      expectedRevision: live._revision,
+      campaignId: camp.campaignId,
+      campaignName: camp.name,
+      expectedContextVersion: computeCampaignContextVersion(live.id, camp, live.sources),
+      expectedEvidenceVersion: computeCampaignEvidenceVersion(camp.evidence),
+      decision: 'approve', confirmFullSet: true, rationale: 'Synthetic W01/W02/W03 review test.',
+    };
+    const revResp = await handleProfiles(request('PUT', reviewPayload), db, seed);
+    const after = (await (await handleProfiles(request('GET'), db, seed)).json()).actors.find(x => x.id === a.id);
+    const draft = createCampaignAssessmentDraft(after, after.campaigns[0].name);
+    return { status: revResp.status, state: after.campaigns[0].evidenceStatus, claim: draft.diamond[element].claims[0], publishable: draft.publishable, db, reviewPayload };
+  }
+
+  // W01: unrelated location assigned capability -> 400 / pending / unknown; reject allowed
+  const w01 = await runElem('capability', 'Fixture Hospital', 'Synthetic Fixture Actor deployed malware at Fixture Hospital.');
+  assert.equal(w01.status, 400);
+  assert.equal(w01.state, 'pending');
+  assert.equal(w01.claim.classification, 'unknown');
+  assert.equal(w01.publishable, false);
+  const w01Rej = await handleProfiles(request('PUT', { ...w01.reviewPayload, decision: 'reject', confirmFullSet: false, rationale: 'Location span is not capability evidence.' }), w01.db, seed);
+  assert.equal(w01Rej.status, 200);
+  assert.equal((await w01Rej.json()).actor.campaigns[0].evidenceStatus, 'rejected');
+
+  // W02: valid capability span -> 200 / current / sourced_fact (not publishable)
+  const w02 = await runElem('capability', 'malware', 'Synthetic Fixture Actor deployed malware at Fixture Hospital.');
+  assert.equal(w02.status, 200);
+  assert.equal(w02.state, 'current');
+  assert.equal(w02.claim.classification, 'sourced_fact');
+  assert.equal(w02.publishable, false);
+
+  // W03: discussion of targeting assigned victim -> 400 / pending / unknown (exact, multi-sentence, span)
+  const w03 = await runElem('victim', 'Synthetic Fixture Actor discussed how to target Fixture Hospital.');
+  assert.equal(w03.status, 400);
+  assert.equal(w03.state, 'pending');
+  assert.equal(w03.claim.classification, 'unknown');
+  assert.equal(w03.publishable, false);
+
+  const w03Multi = await runElem(
+    'victim',
+    'Synthetic Fixture Actor discussed how to target Fixture Hospital.',
+    'Synthetic Fixture Actor accessed Fixture Bank. Synthetic Fixture Actor discussed how to target Fixture Hospital.'
+  );
+  assert.equal(w03Multi.status, 400);
+  assert.equal(w03Multi.claim.classification, 'unknown');
+
+  const w03Span = await runElem('victim', 'Fixture Hospital', 'Synthetic Fixture Actor discussed how to target Fixture Hospital.');
+  assert.equal(w03Span.status, 400);
+  assert.equal(w03Span.claim.classification, 'unknown');
+
+  // Cross-role infrastructure & adversary span binding
+  const infBad = await runElem('infrastructure', 'Fixture Hospital', 'Synthetic Fixture Actor operated server 198.51.100.10 against Fixture Hospital.');
+  assert.equal(infBad.status, 400);
+  assert.equal(infBad.claim.classification, 'unknown');
+  const infOk = await runElem('infrastructure', '198.51.100.10', 'Synthetic Fixture Actor operated server 198.51.100.10 against Fixture Hospital.');
+  assert.equal(infOk.status, 200);
+  assert.equal(infOk.claim.classification, 'sourced_fact');
+  assert.equal(infOk.publishable, false);
+
+  const advBad = await runElem('adversary', 'Fixture Hospital', 'Synthetic Fixture Actor compromised Fixture Hospital.');
+  assert.equal(advBad.status, 400);
+  assert.equal(advBad.claim.classification, 'unknown');
+  const advOk = await runElem('adversary', 'Synthetic Fixture Actor', 'Synthetic Fixture Actor compromised Fixture Hospital.');
+  assert.equal(advOk.status, 200);
+  assert.equal(advOk.claim.classification, 'sourced_fact');
+  assert.equal(advOk.publishable, false);
+});
+

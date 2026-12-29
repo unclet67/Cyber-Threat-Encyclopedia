@@ -521,3 +521,73 @@ test('Pass 5 F-03 Z01: requires element-specific relationship proof on exact mat
   assert.equal(check('infrastructure', 'Compromised SOHO routers.').ok, true);
   assert.equal(check('adversary', 'Synthetic Fixture Actor was attributed to the synthetic campaign.').ok, true);
 });
+
+test('Pass 6 F-03 W01/W02/W03: binds span claims to assigned Diamond role and rejects non-asserted modality/discussion frames', async () => {
+  const { validateCampaignEvidenceItem } = await import('../lib/campaign-records.mjs');
+  const actor = {
+    id: 'synthetic-bp-review',
+    primaryName: 'Synthetic Fixture Actor',
+    aliases: [],
+    sources: [{ ref: 'S1', title: 'Synthetic case report', publisher: 'Fixture', date: '2025-01-01', url: 'https://fixture.invalid/report', locator: 'p. 3', provenance: { scope: 'campaign', lineage: 'synthetic' } }],
+    campaigns: [{ campaignId: 'cmp-case-w01', name: 'Synthetic case', date: '2025', summary: 'Case [S1]', sources: ['S1'], evidence: [] }],
+  };
+  const make = (element, text, excerpt = text) => ({
+    element, text, excerpt, sourceRef: 'S1',
+    scope: 'campaign', campaignScope: 'cmp-case-w01', actorScope: 'synthetic-bp-review', claimType: 'source_reported_fact',
+  });
+  const check = (element, text, excerpt = text) => validateCampaignEvidenceItem(actor, actor.campaigns[0], make(element, text, excerpt), actor.sources[0]);
+
+  // W01: unrelated location assigned capability -> REJECT
+  assert.equal(check('capability', 'Fixture Hospital', 'Synthetic Fixture Actor deployed malware at Fixture Hospital.').ok, false);
+  // W02: valid capability span -> ACCEPT
+  assert.equal(check('capability', 'malware', 'Synthetic Fixture Actor deployed malware at Fixture Hospital.').ok, true);
+  // W03: discussion of possible targeting assigned victim -> REJECT (exact, multi-sentence, and span)
+  assert.equal(check('victim', 'Synthetic Fixture Actor discussed how to target Fixture Hospital.').ok, false);
+  assert.equal(check(
+    'victim',
+    'Synthetic Fixture Actor discussed how to target Fixture Hospital.',
+    'The report covers 2025 activity. Synthetic Fixture Actor discussed how to target Fixture Hospital.'
+  ).ok, false);
+  assert.equal(check('victim', 'Fixture Hospital', 'Synthetic Fixture Actor discussed how to target Fixture Hospital.').ok, false);
+
+  // Cross-role span binding controls
+  assert.equal(check('capability', 'Synthetic Fixture Actor', 'Synthetic Fixture Actor deployed malware at Fixture Hospital.').ok, false);
+  assert.equal(check('capability', 'malware', 'Synthetic Fixture Actor contacted a malware vendor using phishing.').ok, false);
+  assert.equal(check('capability', 'phishing', 'Synthetic Fixture Actor contacted a malware vendor using phishing.').ok, true);
+  assert.equal(check('capability', 'malware', 'Synthetic Fixture Actor used a meeting to discuss malware.').ok, false);
+  assert.equal(check('infrastructure', 'Fixture Hospital', 'Synthetic Fixture Actor operated server 198.51.100.10 against Fixture Hospital.').ok, false);
+  assert.equal(check('infrastructure', '198.51.100.10', 'Synthetic Fixture Actor operated server 198.51.100.10 against Fixture Hospital.').ok, true);
+  assert.equal(check('infrastructure', 'malware', 'Synthetic Fixture Actor operated server 198.51.100.10 using malware.').ok, false);
+  assert.equal(check('adversary', 'Fixture Hospital', 'Synthetic Fixture Actor compromised Fixture Hospital.').ok, false);
+  assert.equal(check('adversary', 'Synthetic Fixture Actor', 'Synthetic Fixture Actor compromised Fixture Hospital.').ok, true);
+  assert.equal(check('victim', 'malware', 'Synthetic Fixture Actor deployed malware at Fixture Hospital.').ok, false);
+  assert.equal(check('victim', '198.51.100.10', 'Synthetic Fixture Actor compromised 198.51.100.10 in the synthetic case.').ok, false);
+  assert.equal(check('victim', 'Synthetic Fixture Actor', 'Synthetic Fixture Actor compromised Fixture Hospital.').ok, false);
+
+  // Non-asserted modality, planning, training, conditional, and wh-clause frames -> REJECT
+  for (const [el, txt] of [
+    ['victim', 'Synthetic Fixture Actor planned to compromise Fixture Hospital.'],
+    ['victim', 'Synthetic Fixture Actor considered targeting Fixture Hospital.'],
+    ['victim', 'Synthetic Fixture Actor was planning to target Fixture Hospital.'],
+    ['victim', 'Synthetic Fixture Actor would target Fixture Hospital.'],
+    ['victim', 'Synthetic Fixture Actor simulated attacking Fixture Hospital.'],
+    ['victim', 'Synthetic Fixture Actor trained to compromise Fixture Hospital.'],
+    ['victim', 'If activated, Synthetic Fixture Actor will target Fixture Hospital.'],
+    ['victim', 'Synthetic Fixture Actor discussed when to target Fixture Hospital.'],
+    ['victim', 'Synthetic Fixture Actor discussed whether to target Fixture Hospital.'],
+    ['capability', 'Synthetic Fixture Actor planned to deploy malware.'],
+    ['capability', 'Synthetic Fixture Actor discussed how to use malware.'],
+    ['infrastructure', 'Synthetic Fixture Actor considered operating command and control server 198.51.100.10.'],
+    ['adversary', 'Synthetic Fixture Actor planned to target Fixture Hospital.'],
+  ]) {
+    assert.equal(check(el, txt).ok, false, `Expected reject for (${el}): ${txt}`);
+  }
+
+  // Legitimate asserted positives preserved (including factive infinitive and non-modal noun modifiers)
+  assert.equal(check('victim', 'Synthetic Fixture Actor accessed Fixture Hospital in the synthetic case.').ok, true);
+  assert.equal(check('victim', 'Synthetic Fixture Actor continued to target Fixture Hospital.').ok, true);
+  assert.equal(check('victim', 'A military training facility was compromised by Synthetic Fixture Actor.').ok, true);
+  assert.equal(check('victim', 'Synthetic Fixture Actor compromised a health plan provider.').ok, true);
+  assert.equal(check('victim', 'Fixture Hospital', 'Synthetic Fixture Actor compromised Fixture Hospital.').ok, true);
+});
+
